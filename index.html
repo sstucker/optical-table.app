@@ -294,14 +294,24 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .props .swatches .sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 
-/* ---------- wavelength editor ---------- */
+/* ---------- field editor: a wavelength row, then divergence and angle ---------- */
 .wl-row{display:flex;align-items:center;gap:6px;margin:0 0 6px}
-.wl-sw{width:15px;height:15px;border-radius:4px;box-shadow:0 0 0 1px #0003;flex:0 0 auto}
 .wl-num{width:52px}
 .wl-x{border:none;background:none;color:var(--ink3);cursor:pointer;font-size:17px;line-height:1;
   padding:0 2px;flex:0 0 auto;border-radius:3px}
 .wl-x:hover{color:var(--ink)}
+.wl-x:disabled{opacity:.35;cursor:default;color:var(--ink3)}
 .wl-addbtn{width:100%;margin:2px 0 6px}
+.fld + .fld{border-top:1px solid var(--line);padding-top:7px}
+.fld-sw{width:15px;height:15px;padding:0;border:none;border-radius:4px;box-shadow:0 0 0 1px #0003;flex:0 0 auto;cursor:pointer}
+.fld-sw.manual{border-radius:50%}                                                  /* a chosen colour, not the wavelength's */
+.fld-sw:hover{box-shadow:0 0 0 1px var(--ink3)}
+.fld-sw[aria-expanded="true"]{box-shadow:0 0 0 2px var(--ink)}
+.fld-nums{display:flex;align-items:center;gap:4px;margin:0 0 7px;font-size:11.5px;color:var(--ink2)}
+.fld-nums input[type=number]{width:54px}
+.fld-nums .u{color:var(--ink3)}
+.fld-nums .gap{flex:1 1 auto}
+.props .swatches .sw.sw-auto{width:auto;padding:0 8px;border-radius:11px;font-size:11px;color:var(--ink2);background:var(--field)}
 .wl-select{font:500 12.5px/1.3 var(--font);flex:1 1 auto;min-width:0;padding:5px 6px;
   background:var(--field);color:var(--ink);border:1px solid var(--line);border-radius:3px;cursor:pointer}
 .wl-select:focus{border-color:var(--accent)}
@@ -511,7 +521,7 @@ function fmtLen(mm){
   return (Math.round(mm*100)/100) + " mm";
 }
 function fmtWL(list){
-  const a = sortedNums(list && list.length ? list : [633]);
+  const a = [...new Set(sortedNums(list && list.length ? list : [633]))];   // fields sharing a wavelength: once
   return (a.length <= 3 ? a.join(" · ") : a.length + " lines") + " nm";
 }
 
@@ -658,17 +668,24 @@ function litOutputs(el, nms){
   return [{ kind:"reflected", nms:nms.filter(refl) }, { kind:"transmitted", nms:nms.filter(nm => !refl(nm)) }].filter(o => o.nms.length);
 }
 
+/* A field: one line the source emits, as its own fan from the source point.
+     nm     wavelength (nm)
+     theta  divergence half-angle (°); negative converges
+     angle  its chief ray's angle to the source's direction (°, CCW)
+     color  "" colours by wavelength; else one BEAM_PALETTE colour */
+const DEFAULT_FIELD = () => ({ nm:532, theta:0, angle:0, color:"" });
+const FIELD_LIMITS = { nm:[200, WLMAX], theta:[-89.9, 89.9], angle:[-80, 80] };   // panel and file bounds
+const MAX_FIELDS = 32;
 /* A source: position, direction, emission, and its beam's elements. */
 const DEFAULT_SOURCE = () => ({
   x:0, y:0,                          // position (mm)
-  lambdas:[532], w0:2.5,             // wavelengths (nm); radius (mm, shown as Ø)
+  fields:[DEFAULT_FIELD()], w0:2.5,  // fields (one or more); radius (mm, shown as Ø), shared by all
   rot:0,                             // direction (°, CCW from +x)
-  rays:18, theta:0,                  // theta: divergence half-angle (°)
+  rays:18,                           // rays per field
   profile:"even", seed:1,            // ray spacing: even | random | gaussian | lambertian
   pol:false, polMode:"linear",       // polarization: linear (p)
                                      // | unpolarized. Off traces unpolarized, undrawn
   display:"beam",                    // drawing style (SOURCE_DISPLAYS)
-  color:"",                          // "" colours by wavelength; else one BEAM_PALETTE colour
   chain:[], tail:DEFAULT_TAIL });
 const SOURCE_DISPLAYS = [["beam", "Beam"], ["object", "Object"], ["laser", "Laser"], ["led", "LED"]];
 
@@ -741,8 +758,15 @@ function normalizeScene(sc){
   for (const src of sc.sources) normalizeSource(src);
 }
 function normalizeSource(src){
+  if (Array.isArray(src.fields)) src.fields = src.fields.filter(f => f && typeof f === "object" && !Array.isArray(f));
+  if (!Array.isArray(src.fields) || !src.fields.length){   // older files: wavelengths sharing one divergence and colour
+    const nms = Array.isArray(src.lambdas) ? src.lambdas.filter(x => typeof x === "number" && isFinite(x)) : [];
+    src.fields = nms.length ? nms.map(nm => ({ nm, theta:src.theta ?? 0, angle:0, color:src.color ?? "" })) : null;
+  }
+  delete src.lambdas; delete src.theta; delete src.color;
   const defs = DEFAULT_SOURCE();
   for (const k in defs) if (src[k] == null) src[k] = defs[k];
+  src.fields = src.fields.map(f => ({ ...DEFAULT_FIELD(), ...f }));
   (function fix(list){
     for (const el of list || []){
       const spec = ELEMENTS[el.type];
@@ -1445,7 +1469,7 @@ function fiberEmission(F, exit, c, frac, idBase){
   const rays = frac.map((u, i) => {
     let h = sg*w0*u, m = th*u;
     if (coll){ h += m*f; m -= h/f; }
-    return { id:idBase + "_" + c.nm + "_" + i, ri:i, nm:c.nm, ci:c.ci, h, m, mg:0, pow:c.pow };
+    return { id:idBase + "_" + c.nm + (c.ci ? "_" + c.ci : "") + "_" + i, ri:i, nm:c.nm, ci:c.ci, h, m, mg:0, pow:c.pow };   // a line's ci past the first: one id per line
   });
   return { chan:{ ...c, q, h:0, m:0, m2:M2 }, rays };
 }
@@ -1512,7 +1536,7 @@ function nearestSpan(cable, m){
 /* =====================================================================
    4. TRACE
    The beam carries
-     chans  per wavelength: Gaussian q, chief ray (h, m) vs the segment axis (true mm),
+     chans  per line (a source field, or a harmonic of one): Gaussian q, chief ray (h, m) vs the segment axis (true mm),
             pow, polarization J (§3), and m2 (M², 1 except after a multimode fiber).
      rays   the fan, as offsets from their channel's chief ray, drawn ×exag.
    The walker steps element by element, one segment per free-space or glass run,
@@ -1546,7 +1570,11 @@ function nearestSpan(cable, m){
      A link's node has el = the link, ref = the optic, eff = what it traced as, link = true;
      only owner nodes are drawn.
    ===================================================================== */
-const sourceLines = src => (src.lambdas && src.lambdas.length ? src.lambdas : [633]).slice();
+/* A source's fields (never none) and their wavelengths. Line ci of a beam is field ci of its source,
+   or made from it: a harmonic's ci is its fundamental's plus a tag ("0h2"). */
+const sourceFields = src => src.fields && src.fields.length ? src.fields : [DEFAULT_FIELD()];
+const sourceLines = src => sourceFields(src).map(f => f.nm);
+const fieldOf = (src, ci) => src && src.fields ? src.fields[parseInt(ci, 10)] || null : null;
 const chanIndex = chans => new Map(chans.map(c => [c.ci, c]));
 
 class Deferred extends Error {}                   // a link's target isn't placed yet: try this walk later
@@ -1562,11 +1590,11 @@ const cloneBeam = b => ({ ...b, p:{ ...b.p }, dir:{ ...b.dir }, chans:b.chans.ma
 /* Queue entries: { src } or { route, beam, refLam } for a sub-beam. waited = T.placed at its last wait. */
 function runWalk(T, task){
   if (task.src){
-    const src = task.src, nms = sourceLines(src);
-    T.refLam = mean(nms);                        // axis λ = mean of the beam's source
+    const src = task.src;
+    T.refLam = mean(sourceLines(src));           // axis λ = mean of the beam's source
     aimSource(T, src);
     T.emitters.push({ src, seg:T.segs.length });
-    const beam = emitBeam(src, nms);
+    const beam = emitBeam(src);
     if (src._aimOff) beam.free = true;           // not aimed: off its links' lines on purpose
     walk(T, { list:src.chain, holder:src, key:"tail", depth:0, src }, beam);
   } else {
@@ -1731,13 +1759,14 @@ const steerable = el => FOLDS.has(el.type) && (!BRANCHING.has(el.type) || el.fol
      even        evenly spaced, edge to edge
      random      uniform, seeded
      gaussian    equal-power slices of a Gaussian (1/e² radius w0)
-     lambertian  ∝ cos θ out to θm: evenly spaced in sin θ, as a share of tan θm; even if no divergence */
+     lambertian  ∝ cos θ out to θm: evenly spaced in sin θ, as a share of tan θm; even if no divergence
+   theta: the fan's divergence half-angle (°), for lambertian. */
 const RAY_PROFILES = ["even", "random", "gaussian", "lambertian"];
-function rayFractions(src, N){
+function rayFractions(src, N, theta = 0){
   if (N === 1) return [0];
   if (src.profile === "random"){ const rnd = mulberry32(src.seed); return sortedNums(Array.from({ length:N }, () => 2*rnd() - 1)); }
   if (src.profile === "gaussian") return Array.from({ length:N }, (_, i) => probit((i + 0.5)/N)/2);
-  const tm = Math.abs(src.theta || 0)*Math.PI/180;
+  const tm = Math.abs(theta || 0)*Math.PI/180;
   if (src.profile === "lambertian" && tm > 1e-6)
     return Array.from({ length:N }, (_, i) => Math.tan(Math.asin((2*i/(N - 1) - 1)*Math.sin(tm)))/Math.tan(tm));
   return Array.from({ length:N }, (_, i) => 2*i/(N - 1) - 1);
@@ -1761,19 +1790,26 @@ function probit(p){
   return (((((a[0]*r + a[1])*r + a[2])*r + a[3])*r + a[4])*r + a[5])*q/(((((b[0]*r + b[1])*r + b[2])*r + b[3])*r + b[4])*r + 1);
 }
 
-/* The emitter: one channel and ray fan per wavelength, unfolded frame. Ray ids include the source's. */
-function emitBeam(src, nms){
-  const th = (src.theta || 0)*Math.PI/180, w0 = src.w0;
+/* The emitter: one channel and ray fan per field, unfolded frame. Every field leaves the source point
+   across the same Ø (one stop, at the source); its chief ray at its angle to the source's direction,
+   its fan spread ±theta about that, turned with it. Ray ids include the source's, and the field's
+   number where fields share a wavelength (s1_532_0, s1_f2_532_0: lineTag). */
+const FIELD_REACH = 89*RAD;                      // the furthest a ray may leave off the source's direction
+function emitBeam(src){
+  const w0 = src.w0, fields = sourceFields(src);
   const J = src.pol && src.polMode === "linear" ? P_STATE : UNPOLARIZED;
-  const chans = nms.map((nm, ci) => {
-    const lam = nm*NM, zR = Math.PI*w0*w0/lam;
-    const q = Math.abs(th) < 1e-12 ? { re:0, im:zR }
+  const NR = clamp(Math.round(src.rays || 11), 1, 401), chans = [], rays = [];
+  fields.forEach((f, ci) => {
+    const nm = f.nm, lam = nm*NM, th = (f.theta || 0)*RAD, a = (f.angle || 0)*RAD, m0 = Math.tan(a);
+    const q = Math.abs(th) < 1e-12 ? { re:0, im:Math.PI*w0*w0/lam }
             : cInv({ re:Math.tan(th)/w0, im:-lam/(Math.PI*w0*w0) });
-    return { nm, lam, ci, q, pow:1, h:0, m:0, J, m2:1 };
+    chans.push({ nm, lam, ci, q, pow:1, h:0, m:m0, J, m2:1 });
+    const id = src.id + "_" + (fields.some((g, k) => k !== ci && g.nm === nm) ? "f" + (ci + 1) + "_" : "") + nm + "_";
+    rayFractions(src, NR, f.theta).forEach((u, i) => {   // fields share the offsets; ri: place across the fan (sorted)
+      const t = clamp(a + Math.atan(Math.tan(th)*u), -FIELD_REACH, FIELD_REACH);
+      rays.push({ id:id + i, ri:i, nm, ci, h:w0*u, m:Math.tan(t) - m0, mg:0, pow:1 });
+    });
   });
-  const NR = clamp(Math.round(src.rays || 11), 1, 401), F = rayFractions(src, NR), rays = [];
-  for (const c of chans)                         // every wavelength shares the same offsets
-    F.forEach((f, i) => rays.push({ id:src.id + "_" + c.nm + "_" + i, ri:i, nm:c.nm, ci:c.ci, h:w0*f, m:Math.tan(th)*f, mg:0, pow:1 }));   // ri: place across the fan (F is sorted)
   const a = (src.rot || 0)*Math.PI/180;
   // cut: plane the next rays start on; ap: last aperture; last: last segment
   return { p:{ x:src.x, y:src.y }, dir:{ x:Math.cos(a), y:Math.sin(a) }, chans, rays, cut:null, ap:null, last:null };
@@ -2630,11 +2666,18 @@ function computeBeamColor(nm){
   const ch = v => Math.round(255*Math.pow(clamp(v*f, 0, 1), .85));
   return [ch(r), ch(g), ch(b)];
 }
-/* Optional per-beam colour (src.color) from Trubetskoy's palette, for close wavelengths. */
+/* Optional per-field colour (field.color) from Trubetskoy's palette, for close wavelengths or fields at one wavelength. */
 const BEAM_PALETTE = [["#E6194B", "Red"], ["#F58231", "Orange"], ["#FFE119", "Yellow"], ["#3CB44B", "Green"], ["#469990", "Teal"],
                       ["#42D4F4", "Cyan"], ["#4363D8", "Blue"], ["#911EB4", "Purple"], ["#F032E6", "Magenta"], ["#9A6324", "Brown"]];
-/* The colour line nm of src's beam is drawn in. */
-const lineColor = (src, nm) => src && src.color ? hexRGB(src.color) : beamColor(nm);
+/* The colour line ci (at nm) of src's beam is drawn in: its field's (a harmonic its fundamental's), else by wavelength. */
+const lineColor = (src, nm, ci) => { const f = fieldOf(src, ci); return f && f.color ? hexRGB(f.color) : beamColor(nm); };
+/* A line in exported ids: its wavelength, after its field's number if another field has that field's wavelength (532, f2_532). */
+function lineTag(src, nm, ci){
+  const k = parseInt(ci, 10), f = fieldOf(src, ci);
+  return (f && src.fields.some((g, j) => j !== k && g.nm === f.nm) ? "f" + (k + 1) + "_" : "") + fmtNm(nm);
+}
+/* A field angle as a signed label: +5°, −2.5°. */
+const fmtFieldAngle = a => (a > 0 ? "+" : "−") + Math.round(Math.abs(a)*100)/100 + "°";
 const rgb  = c => `rgb(${c[0]},${c[1]},${c[2]})`;
 const mixc = (c, t, to) => rgb(c.map(v => Math.round(v + (to - v)*t)));
 /* A dichroic's tint: its reflected band's colour. */
@@ -2927,22 +2970,23 @@ function buildFigure(tr, sc, view, pal, { asLayers = false } = {}){
                      + group("labels", layers.labels) + group("annotations", layers.ann) + group("legend", layers.legend), fig.L) };
 }
 
-/* Legend: one entry per drawn wavelength (harmonics included), sorted, in the line's colour (or a beam's manual colour). Wraps under the drawing at its width (min 260 px). */
+/* Legend: one entry per drawn wavelength (harmonics included) and field angle, sorted, in the line's colour (or its field's manual colour). Wraps under the drawing at its width (min 260 px). */
 function paintLegend({ tr, pal, layers, mark, T = 1 }, bb){
   if (!(bb.x1 > bb.x0)) return;
   const seen = new Map();
   for (const pc of tr.pieces){
     if (!(pc.pow > 0)) continue;
-    const ink = rayStroke(pal, tr.segs[pc.seg].src, pc.nm), key = ink + "|" + fmtNm(pc.nm);
-    if (!seen.has(key)) seen.set(key, { nm:pc.nm, ink });
+    const src = tr.segs[pc.seg].src, f = fieldOf(src, pc.ci), ang = f ? f.angle : 0;
+    const ink = rayStroke(pal, src, pc.nm, pc.ci), text = fmtNm(pc.nm) + " nm" + (ang ? " · " + fmtFieldAngle(ang) : ""), key = ink + "|" + text;
+    if (!seen.has(key)) seen.set(key, { nm:pc.nm, ang, ink, text });
   }
-  const items = [...seen.values()].sort((a, b) => a.nm - b.nm || (a.ink < b.ink ? -1 : 1));
+  const items = [...seen.values()].sort((a, b) => a.nm - b.nm || a.ang - b.ang || (a.ink < b.ink ? -1 : 1));
   if (!items.length) return;
   const fs = 10.5*T, sw = 20*T, gap = 6*T, sep = 16*T, lh = 17*T, wmax = Math.max(260*T, bb.x1 - bb.x0);
   let x = bb.x0, y = bb.y1 + 22*T;
   const out = [];
   for (const it of items){
-    const text = fmtNm(it.nm) + " nm", w = sw + gap + text.length*fs*.62;
+    const text = it.text, w = sw + gap + text.length*fs*.62;
     if (x > bb.x0 && x + w > bb.x0 + wmax){ x = bb.x0; y += lh; }
     out.push(`<path d="M${fx(x)},${fx(y)}h${fx(sw)}" stroke="${it.ink}" stroke-width="2.5" stroke-linecap="round" fill="none"/>`
       + `<text x="${fx(x + sw + gap)}" y="${fx(y + .36*fs)}" font-family="${pal.mono}" font-size="${fx(fs)}" fill="${pal.ink}">${esc(text)}</text>`);
@@ -2994,7 +3038,7 @@ function rayEnds({ tr, P, K, mark }){
   return out;
 }
 const strokeOf = (pal, c) => pal.dark ? rgb(c) : mixc(c, .28, 0);   // a line drawn in colour c: darkened on paper
-const rayStroke = (pal, src, nm) => strokeOf(pal, lineColor(src, nm));
+const rayStroke = (pal, src, nm, ci) => strokeOf(pal, lineColor(src, nm, ci));
 /* Light that shares a path adds up. The trace follows each route through the splitters on its
    own, so where routes recombine (a PBS, a splitter met again) their pieces lie on the same rays.
    Items { key, rays:[{ a, b, pc }] } (screen ends, fan order) on the same ray lines, same way,
@@ -3068,18 +3112,19 @@ function paintRays(fig){
     dies.set(seg, lensToScreen(fig.P(s0.p0), s0.dir)(-LED_DIE*r, 0));
   }
   const lone = rayEnds(fig).filter(e => e.pc.draw !== "fill")   // an axicon's edge ray bounds the shaded beam only
-    .map(e => ({ key:fig.tr.segs[e.pc.seg].src.id + "|" + e.pc.nm, rays:[e] }));
+    .map(e => { const src = fig.tr.segs[e.pc.seg].src;     // same source, wavelength and colour
+      return { key:src.id + "|" + e.pc.nm + "|" + lineColor(src, e.pc.nm, e.pc.ci).join(","), rays:[e] }; });
   for (const { rays:[{ pc, a, b }] } of sumCoincident(lone)){   // recombined light drawn once, its powers summed
-    const key = pc.id + ":" + pc.pow.toFixed(3);
+    const key = pc.id + ":" + pc.ci + ":" + pc.pow.toFixed(3);
     let grp = groups.get(key);
-    if (!grp) groups.set(key, grp = { d:"", nm:pc.nm, pow:pc.pow, src:fig.tr.segs[pc.seg].src });
+    if (!grp) groups.set(key, grp = { d:"", nm:pc.nm, ci:pc.ci, pow:pc.pow, src:fig.tr.segs[pc.seg].src });
     const die = dies.get(pc.seg);
     grp.d += pathD(die ? [die, a, b] : [a, b]);
   }
   const seen = new Map();                        // repeated ray ids (split powers, duplicate λ) get .1, .2…
   for (const [key, grp] of groups){
     const id = key.split(":")[0], k = seen.get(id) || 0; seen.set(id, k + 1);
-    layers.beam.push(`<path id="ray-${id}${k ? "." + k : ""}" d="${grp.d}" fill="none" stroke="${rayStroke(pal, grp.src, grp.nm)}"`
+    layers.beam.push(`<path id="ray-${id}${k ? "." + k : ""}" d="${grp.d}" fill="none" stroke="${rayStroke(pal, grp.src, grp.nm, grp.ci)}"`
       + ` stroke-width="1" stroke-opacity="${rayOpacity(grp.pow)}" stroke-linecap="round"/>`);
   }
 }
@@ -3159,12 +3204,13 @@ function paintBeam(fig, under = false){         // under: only the fill, the ray
     const src = fig.tr.segs[seg].src;
     const tol = Math.max(SAME_RAY, SAME_FAN*fanWidth(sts[0]));
     if (sts.length > 1 && sts.every(st => sameRays(st, sts[0], tol))){
-      const nms = sts.map(st => st.rays[0].pc.nm), all = nms.length === sourceLines(src).length;
-      const cs = nms.map(nm => lineColor(src, nm)), c = [0, 1, 2].map(k => Math.round(cs.reduce((m, x) => m + x[k], 0)/cs.length));
-      painted.push({ seg, rays:meanRays(sts), line:{ key:"all:" + nms.join("+"), c, name:src.id + (all ? "" : "_" + nms.map(fmtNm).join("+")) } });
+      const pcs = sts.map(st => st.rays[0].pc), all = pcs.length === sourceFields(src).length;
+      const cs = pcs.map(pc => lineColor(src, pc.nm, pc.ci)), c = [0, 1, 2].map(k => Math.round(cs.reduce((m, x) => m + x[k], 0)/cs.length));
+      painted.push({ seg, rays:meanRays(sts), line:{ key:"all:" + pcs.map(pc => pc.ci).join("+"), c,
+                                                     name:src.id + (all ? "" : "_" + pcs.map(pc => lineTag(src, pc.nm, pc.ci)).join("+")) } });
     } else for (const st of sts){
       const pc = st.rays[0].pc;
-      painted.push({ seg, rays:st.rays, line:{ key:String(pc.ci), c:lineColor(src, pc.nm), name:src.id + "_" + fmtNm(pc.nm) } });
+      painted.push({ seg, rays:st.rays, line:{ key:String(pc.ci), c:lineColor(src, pc.nm, pc.ci), name:src.id + "_" + lineTag(src, pc.nm, pc.ci) } });
     }
   }
   const merged = sumCoincident(painted.map(p => ({ ...p, key:fig.tr.segs[p.seg].src.id + "|" + p.line.key })));   // recombined light drawn once, its powers summed
@@ -3233,7 +3279,7 @@ function paintPolarization({ tr, sc, P, S, K, pal, layers, mark }){
   const mates = sharedRuns(tr.segs.filter(lit));
   const states = s => {                          // the states s's lines are in, each with the lines in it
     const m = new Map();
-    for (const c of s.chans){ const k = polKey(c.J); if (!m.has(k)) m.set(k, { J:c.J, key:k, nms:new Set() }); m.get(k).nms.add(fmtNm(c.nm)); }
+    for (const c of s.chans){ const k = polKey(c.J); if (!m.has(k)) m.set(k, { J:c.J, key:k, nms:new Set(), c }); m.get(k).nms.add(fmtNm(c.nm)); }
     return [...m.values()];
   };
   const company = s => {                         // states on s's line, as seen from s; "" if alone
@@ -3260,7 +3306,7 @@ function paintPolarization({ tr, sc, P, S, K, pal, layers, mark }){
     const maxW = rayDrawn(sc) ? s.rayMax : widthProfile(s, sc).reduce((m, x) => Math.max(m, x.w), 0);
     for (const x of st)                          // lines in their own states: a glyph each,
       wants.push({ s, J:x.J, key:x.key, f, out, a, u, side, lo, hi, base:Math.min(maxW*K*S, 400),   // its field in the colour
-                   ink:st.length > 1 && x.nms.size === 1 ? strokeOf(pal, lineColor(s.src, +[...x.nms][0])) : null });   // of its line, if it has one
+                   ink:st.length > 1 && x.nms.size === 1 ? strokeOf(pal, lineColor(s.src, x.c.nm, x.c.ci)) : null });   // of its line, if it has one
     shown[s.i] = { dir:s.dir, key, co };
   }
   const groups = [];                             // the glyphs on each shared run, in trace order
@@ -3389,7 +3435,7 @@ function sourceShape(src, h){
 function sourceMarkup(fig, src, h, d){
   const { pal } = fig, sh = sourceShape(src, h), up = .9*d.x + .45*d.y >= 0;
   const edge = (sw = 1.4) => fig.outlines ? ` stroke="${pal.ink}" stroke-width="${sw}" stroke-linejoin="round"` : "";
-  const lines = sourceLines(src).map(nm => lineColor(src, nm)), tint = [0, 1, 2].map(k => Math.round(lines.reduce((m, c) => m + c[k], 0)/lines.length));
+  const lines = sourceFields(src).map((f, i) => lineColor(src, f.nm, i)), tint = [0, 1, 2].map(k => Math.round(lines.reduce((m, c) => m + c[k], 0)/lines.length));
   switch (src.display){
     case "object": {
       const sg = Math.abs(d.x) > 1e-6 ? Math.sign(d.x) : Math.sign(d.y), tip = -h*sg, base = tip + 8*sg;   // local −y·sign is up the page
@@ -3428,7 +3474,7 @@ function paintSource(fig){
       for (const sg of [1, -1]){ const ex = a[0] + sg*h*1.15*nS[0], ey = a[1] + sg*h*1.15*nS[1]; mark(ex - 6, ey - 6); mark(ex + 6, ey + 6); } }
     if (sc.show.labels || sc.show.details){      // behind the emitter, clear of a housing
       const side = { x:-d.x, y:d.y };
-      const T = fig.T, L = placeLabel(a, side, Math.max(h, sh.back) + 10, sc.show.labels ? beamName(src) : null, sc.show.details ? fmtWL(src.lambdas) : null, pal, T);
+      const T = fig.T, L = placeLabel(a, side, Math.max(h, sh.back) + 10, sc.show.labels ? beamName(src) : null, sc.show.details ? fmtWL(sourceLines(src)) : null, pal, T);
       const w0 = Math.abs(side.y) > 0.5 ? 36 : side.x < 0 ? 66 : 8, w1 = Math.abs(side.y) > 0.5 ? 36 : side.x < 0 ? 8 : 66;
       layers.labels.push(L.markup); mark(L.x - w0*T, L.y - 22*T); mark(L.x + w1*T, L.y + 22*T);
     }
@@ -4498,7 +4544,7 @@ const PLUS_ICON = plusMarkup("var(--accent)");
 function segInk(s){
   const pal = screenPalette();
   if (!s.chans.length) return pal.ink3;
-  return strokeOf(pal, lineColor(s.src, s.chans[0].nm));
+  return strokeOf(pal, lineColor(s.src, s.chans[0].nm, s.chans[0].ci));
 }
 /* Every beam pass through point u mm along segment i: { seg, u, back }, sorted in trace order. The
    first owns an insert; the rest link to it. */
@@ -5596,7 +5642,7 @@ const selectedSource  = () => { const o = selectedObject(); return o && o.kind =
 const srcOfSel = () => { const o = selectedObject(); return o ? o.src : null; };   // the beam the selection is on
 const srcOfEl  = el => { const o = objects.byId.get(el.id); return o ? o.src : scene.sources[0]; };
 function select(id){
-  sel = id; multi.clear();
+  sel = id; multi.clear(); fieldPalette = null;
   const o = objects.byId.get(id);              // unfold whatever holds the selection, so it can be seen
   if (o && o.kind !== "src") for (let h = o.holder; h; h = objects.parentOf.get(h)) ui.closed.delete(h.id);
   refreshPanel(true);
@@ -5892,8 +5938,8 @@ const NEW_BEAM_NM = [532, 633, 488, 405, 561, 780, 1064];
 function addSource(){
   const ref = srcOfSel() || scene.sources[scene.sources.length - 1];
   const a = ref.rot*Math.PI/180, right = { x:Math.sin(a), y:-Math.cos(a) };
-  const inUse = new Set(scene.sources.flatMap(s => s.lambdas));
-  const src = { ...DEFAULT_SOURCE(), rot:ref.rot, lambdas:[NEW_BEAM_NM.find(nm => !inUse.has(nm)) ?? 633],
+  const inUse = new Set(scene.sources.flatMap(sourceLines));
+  const src = { ...DEFAULT_SOURCE(), rot:ref.rot, fields:[{ ...DEFAULT_FIELD(), nm:NEW_BEAM_NM.find(nm => !inUse.has(nm)) ?? 633 }],
                 id:"s" + freeNumber(new Set(scene.sources.map(srcNum))) };
   for (let k = 2; k < 40; k++){
     const p = { x:ref.x + right.x*GRID*k, y:ref.y + right.y*GRID*k };
@@ -5924,11 +5970,10 @@ const IND = 15, PAD0 = 20;                       // indent per depth, first rail
 const rowPad = depth => PAD0 + depth*IND + 14;
 let insertGaps = [];                             // targets of the browser "+" gaps, by index
 
-/* A beam's vertical colour key. */
-function beamBarCSS(nms, src){
-  if (!nms || !nms.length) return "var(--line)";
-  if (src && src.color) return src.color;
-  const cols = sortedNums(nms).map(nm => rgb(beamColor(nm)));
+/* A beam's vertical colour key: its lines ({ nm, ci }) by wavelength, each colour once. */
+function beamBarCSS(lines, src){
+  if (!lines || !lines.length) return "var(--line)";
+  const cols = [...new Set(lines.slice().sort((a, b) => a.nm - b.nm).map(c => rgb(lineColor(src, c.nm, c.ci))))];
   if (cols.length === 1) return cols[0];
   const step = 100/cols.length;
   return "linear-gradient(180deg," + cols.map((c, i) => `${c} ${Math.round(i*step)}% ${Math.round((i + 1)*step)}%`).join(",") + ")";
@@ -5973,18 +6018,18 @@ function badges(el){
 const shutterBadge = el => `<span class="bdg${el.open ? "" : " warn"}" data-shut="${el.id}" role="button" title="${el.open ? "Close" : "Open"} the shutter">${el.open ? "open" : "closed"}</span>`;
 
 function buildBrowser(){
-  const arriving = new Map(), atEnd = new Map();   // wavelengths reaching each element / beam end
-  for (const nd of tr.nodes) arriving.set(nd.el, tr.segs[nd.segIn].chans.map(c => c.nm));
+  const arriving = new Map(), atEnd = new Map();   // lines ({ nm, ci }) reaching each element / beam end
+  for (const nd of tr.nodes) arriving.set(nd.el, tr.segs[nd.segIn].chans);
   for (const s of tr.segs) if (s.kind === "tail" && !atEnd.has(s.holder))   // a beam that ends on a detector or block: what reaches it
-    atEnd.set(s.holder, (s.endsOn && s.prev != null ? tr.segs[s.prev] : s).chans.map(c => c.nm));
+    atEnd.set(s.holder, (s.endsOn && s.prev != null ? tr.segs[s.prev] : s).chans);
   insertGaps = [];
   const gap = (list, idx, depth) => {
     insertGaps.push({ list, idx });
     return `<div class="ins-gap" data-insgap="${insertGaps.length - 1}" style="padding-left:${rowPad(depth)}px"><span class="ln"></span><span class="pl"><svg viewBox="-8 -8 16 16" width="16" height="16" aria-hidden="true">${PLUS_ICON}</svg></span></div>`;
   };
   let rowSrc = null;                             // the beam the row being written is on, for its colour key
-  const row = ({ cls, pick, depth, nms, tag, name, extra = "", dist }) =>
-    `<div class="obj${cls}" data-pick="${pick}" style="padding-left:${rowPad(depth)}px">${railsHTML(depth, beamBarCSS(nms, rowSrc))}`
+  const row = ({ cls, pick, depth, lines, tag, name, extra = "", dist }) =>
+    `<div class="obj${cls}" data-pick="${pick}" style="padding-left:${rowPad(depth)}px">${railsHTML(depth, beamBarCSS(lines, rowSrc))}`
     + `${tag}<span class="nm">${name}</span>${extra}<span class="d">${dist}</span></div>`;
   const selCls = id => sel === id || multi.has(id) ? " sel" : "";
   // Folding: a closed head hides its rows and summarizes them. hidden(h): some holder up to the source is closed.
@@ -5994,14 +6039,16 @@ function buildBrowser(){
   const closedBadge = holder => { if (!ui.closed.has(holder.id)) return ""; let n = 0; for (const r of objects.rows) if (r.kind === "el" && within(r.holder, holder)) n++; return `<span class="bdg">${n} optic${n !== 1 ? "s" : ""}</span>`; };
 
   const polBadge = src => !src.pol ? "" : `<span class="bdg">${src.polMode === "unpolarized" ? "Unpol" : "Lin p"}</span>`;
+  const fieldsBadge = src => src.fields.length > 1 ? `<span class="bdg">${src.fields.length} fields</span>` : "";
   let h = "";
   for (const o of objects.rows){
     if (o.kind === "ann") continue;              // listed after every beam
     rowSrc = o.src || objects.srcOf.get(o.holder) || null;
     if (o.kind === "src"){                       // each beam opens with its source
       const src = o.src;
-      h += row({ cls:" source" + selCls(src.id), pick:src.id, depth:0, nms:src.lambdas, tag:fold(src, 0) + `<span class="tag">${srcTag(src)}</span>`,
-                 name:beamName(src), extra:closedBadge(src) + polBadge(src), dist:fmtWL(src.lambdas) });
+      h += row({ cls:" source" + selCls(src.id), pick:src.id, depth:0, lines:sourceFields(src).map((f, ci) => ({ nm:f.nm, ci })),
+                 tag:fold(src, 0) + `<span class="tag">${srcTag(src)}</span>`,
+                 name:beamName(src), extra:closedBadge(src) + fieldsBadge(src) + polBadge(src), dist:fmtWL(sourceLines(src)) });
       continue;
     }
     if (hidden(o.kind === "branchhead" ? objects.parentOf.get(o.holder) : o.holder)) continue;
@@ -6010,24 +6057,24 @@ function buildBrowser(){
       const bdg = (el._miss ? `<span class="bdg warn">${MISS[el._miss]}</span>` : "") + (ref && ref.type === "shutter" ? shutterBadge(ref) : "")
         + `<span class="bdg">${!ref ? "gone" : same ? "again" : esc(beamName(orow.holder))}</span>`;
       h += gap(o.list, o.list.indexOf(el), o.depth)
-         + row({ cls:selCls(el.id), pick:el.id, depth:o.depth, nms:arriving.get(el) || [], tag:`<span class="tag lk">${el._tag}</span>`,
+         + row({ cls:selCls(el.id), pick:el.id, depth:o.depth, lines:arriving.get(el) || [], tag:`<span class="tag lk">${el._tag}</span>`,
                  name:ref ? typeName(ref) : "Link", extra:bdg, dist:el._miss ? "—" : `${fx(el._d ?? 0)} mm` });
     }
     else if (o.kind === "el"){
       const el = o.el;
       h += gap(o.list, o.list.indexOf(el), o.depth)
-         + row({ cls:selCls(el.id), pick:el.id, depth:o.depth, nms:arriving.get(el) || [], tag:`<span class="tag">${el._tag}</span>`,
+         + row({ cls:selCls(el.id), pick:el.id, depth:o.depth, lines:arriving.get(el) || [], tag:`<span class="tag">${el._tag}</span>`,
                  name:typeName(el), extra:badges(el), dist:`${el.d} mm` });
     }
     else if (o.kind === "branchhead"){
-      const nms = atEnd.get(o.holder) || [];
-      h += row({ cls:" bh", pick:o.origin.id, depth:o.depth, nms, tag:fold(o.holder, o.depth) + `<span class="tag bh">↳</span>`,
-                 name:beamName(o.holder), extra:closedBadge(o.holder), dist:wlLabel(nms) });
+      const lines = atEnd.get(o.holder) || [];
+      h += row({ cls:" bh", pick:o.origin.id, depth:o.depth, lines, tag:fold(o.holder, o.depth) + `<span class="tag bh">↳</span>`,
+                 name:beamName(o.holder), extra:closedBadge(o.holder), dist:wlLabel(lines.map(c => c.nm)) });
     }
     else {
       const list = isSource(o.holder) ? o.holder.chain : o.key === "branchTail" ? (o.holder.branch || (o.holder.branch = [])) : o.holder.list;
       h += gap(list, list.length, o.depth)
-         + row({ cls:" end" + selCls(o.id), pick:o.id, depth:o.depth, nms:atEnd.get(o.holder) || [], tag:`<span class="tag">—</span>`,
+         + row({ cls:" end" + selCls(o.id), pick:o.id, depth:o.depth, lines:atEnd.get(o.holder) || [], tag:`<span class="tag">—</span>`,
                  name:endLabel(o), dist:endsOnOf(o) ? `at ${endsOnOf(o)._tag}` : `${o.holder[o.key]} mm` });
     }
   }
@@ -6342,17 +6389,13 @@ function buildProps(){
     props.innerHTML = `<h2>${beamName(src)}</h2>`
       + `<div class="row"><label>Name</label><input type="text" data-name maxlength="${NAME_MAX}" value="${src.name || ""}" placeholder="Source ${srcNum(src)}" spellcheck="false"></div>`
       + choice("Display", "display", SOURCE_DISPLAYS, src.display || "beam")
-      + heading("Wavelengths") + wlRowsHTML(src)
-      + `<button id="wlAdd" class="wl-addbtn">+ Add wavelength</button>`
-      + `<label class="chk sect"><input type="checkbox" name="manualColor" ${src.color ? "checked" : ""}> Manual color</label>`
-      + (src.color ? `<div class="swatches" role="radiogroup" aria-label="Beam color">` + BEAM_PALETTE.map(([c, name]) =>
-          `<button class="sw${src.color === c ? " on" : ""}" data-color="${c}" role="radio" aria-checked="${src.color === c}" aria-label="${name}" style="background:${c}"></button>`).join("") + `</div>` : "")
+      + heading("Fields") + fieldsHTML(src)
+      + `<button id="fldAdd" class="wl-addbtn"${src.fields.length >= MAX_FIELDS ? " disabled" : ""}>+ Add field</button>`
       + numField("Position x", "x", src.x, pstep, "mm", src._aimD ? " disabled" : "")
       + numField("Position y", "y", src.y, pstep, "mm", src._aimD ? " disabled" : "")
       + numField("Rotation", "rot", src.rot, rotField(5), "°", aimAttr(src)) + aimToggle(src)
       + numField("Beam Ø", "w0D", fx(src.w0*2), .2, "mm")
-      + numField("Divergence ½-angle", "theta", src.theta, .5, "°")
-      + numField("Rays", "rays", src.rays, 2, "")
+      + numField("Rays per field", "rays", src.rays, 2, "")
       + heading("Ray profile")
       + radios("profile", [["even", "Uniform"], ["random", "Random"], ["gaussian", "Gaussian"], ["lambertian", "Lambertian"]], src.profile,
                src.profile === "random" ? `<button id="reroll" class="mini">Reroll</button>` : "")
@@ -6442,8 +6485,10 @@ function dispGraphMarkup(el){
     + (c.exact ? `<path d="${run(lo, hi)}"/>`
                : `<path d="${run(DISP_NM[0], DISP_NM[2])}"/>`
                  + `<path d="${run(lo, DISP_NM[0])}${run(DISP_NM[2], hi)}" stroke-width="1" stroke-dasharray="3 2.5"/>`) + `</g>`;
-  for (const nm of sourceLines(srcOfEl(el)))    // where each of the beam's lines sits on the curve
-    g += `<circle cx="${fx(X(nm))}" cy="${fx(Y(c.at(nm)))}" r="3.2" fill="${rgb(beamColor(nm))}" stroke="var(--panel)" stroke-width="1"/>`;
+  const src = srcOfEl(el);
+  sourceFields(src).forEach((f, i) => {          // where each of the beam's lines sits on the curve
+    g += `<circle cx="${fx(X(f.nm))}" cy="${fx(Y(c.at(f.nm)))}" r="3.2" fill="${rgb(lineColor(src, f.nm, i))}" stroke="var(--panel)" stroke-width="1"/>`;
+  });
   const H = [["hi", DISP_NM[0], c.n1], ["mid", DISP_NM[1], c.at(DISP_NM[1])], ["lo", DISP_NM[2], c.n2]];
   for (const [k, lam, v] of H){
     const x = X(lam), y = Y(v);
@@ -6499,7 +6544,9 @@ const endDispDrag = () => { if (dispDrag){ dispDrag = null; endGesture(); syncLi
 props.addEventListener("pointerup", endDispDrag);
 props.addEventListener("pointercancel", endDispDrag);
 
-/* ---------- wavelength editor ---------- */
+/* ---------- field editor ----------
+   Each field: its colour swatch, wavelength slider and box, then divergence and angle. The swatch
+   opens the field's colour choices under it: Auto (by wavelength) or a palette colour. */
 let spectrumCSS = null;
 function spectrumGradient(){
   if (spectrumCSS) return spectrumCSS;
@@ -6507,37 +6554,86 @@ function spectrumGradient(){
   for (let nm = 380; nm <= WLMAX; nm += 15) stops.push(rgb(beamColor(nm)) + " " + Math.round((nm - 380)/(WLMAX - 380)*100) + "%");
   return (spectrumCSS = "linear-gradient(90deg," + stops.join(",") + ")");
 }
-function wlRowsHTML(src){
-  const grad = spectrumGradient();
-  return src.lambdas.map((nm, i) => `<div class="wl-row">`
-    + `<span class="wl-sw" style="background:${rgb(beamColor(nm))}"></span>`
-    + `<input type="range" class="wl-slider" data-wli="${i}" min="380" max="${WLMAX}" step="1" value="${clamp(nm, 380, WLMAX)}" style="background-image:${grad}">`
-    + `<input type="number" class="wl-num" data-wli="${i}" value="${nm}" step="1">`
-    + `<button class="wl-x" data-rm="${i}" aria-label="Remove wavelength">×</button></div>`).join("");
+let fieldPalette = null;                         // "<source id>:<field>" whose colour choices are open
+const colorName = c => c ? (BEAM_PALETTE.find(([p]) => p === c) || [, "chosen"])[1].toLowerCase() : "by wavelength";
+function fieldsHTML(src){
+  const grad = spectrumGradient(), one = src.fields.length <= 1;
+  return src.fields.map((f, i) => {
+    const n = i + 1, open = fieldPalette === src.id + ":" + i;
+    return `<div class="fld">`
+      + `<div class="wl-row">`
+      + `<button class="fld-sw${f.color ? " manual" : ""}" data-fsw="${i}" style="background:${rgb(lineColor(src, f.nm, i))}" aria-expanded="${open}"`
+      + ` aria-label="Field ${n} colour: ${colorName(f.color)}" title="Colour: ${colorName(f.color)}"></button>`
+      + `<input type="range" class="wl-slider" data-fi="${i}" min="380" max="${WLMAX}" step="1" value="${clamp(f.nm, 380, WLMAX)}" style="background-image:${grad}" aria-label="Field ${n} wavelength">`
+      + `<input type="number" class="wl-num" data-fi="${i}" value="${f.nm}" step="1" aria-label="Field ${n} wavelength (nm)">`
+      + `<button class="wl-x" data-rm="${i}" aria-label="Remove field ${n}"${one ? " disabled" : ""}>×</button></div>`
+      + (open ? `<div class="swatches" role="radiogroup" aria-label="Field ${n} colour">`
+          + `<button class="sw sw-auto${f.color ? "" : " on"}" data-fcol="" data-fi="${i}" role="radio" aria-checked="${!f.color}" title="By wavelength">Auto</button>`
+          + BEAM_PALETTE.map(([c, name]) => `<button class="sw${f.color === c ? " on" : ""}" data-fcol="${c}" data-fi="${i}" role="radio"`
+            + ` aria-checked="${f.color === c}" aria-label="${name}" title="${name}" style="background:${c}"></button>`).join("") + `</div>` : "")
+      + `<div class="fld-nums">`
+      + `<span title="Divergence half-angle">Divergence</span><input type="number" data-fk="theta" data-fi="${i}" value="${f.theta}" step=".5" aria-label="Field ${n} divergence half-angle (°)"><span class="u">°</span>`
+      + `<span class="gap"></span>`
+      + `<span title="Angle to the source's direction">Angle</span><input type="number" data-fk="angle" data-fi="${i}" value="${f.angle}" step="1" aria-label="Field ${n} angle (°)"><span class="u">°</span>`
+      + `</div></div>`;
+  }).join("");
 }
 /* A wavelength slider or box changed: store it and sync its row. */
 function setWavelengthFrom(input){
   const src = selectedSource(); if (!src) return;
+  const i = +input.dataset.fi, f = src.fields[i]; if (!f) return;
   const slider = input.classList.contains("wl-slider");
   let v = Math.round(+input.value); if (!isFinite(v)) return;
-  v = clamp(v, slider ? 380 : 200, WLMAX);
-  src.lambdas[+input.dataset.wli] = v;
+  v = clamp(v, slider ? 380 : FIELD_LIMITS.nm[0], FIELD_LIMITS.nm[1]);
+  f.nm = v;
   const row = input.closest(".wl-row");
-  row.querySelector(".wl-sw").style.background = rgb(beamColor(v));
+  row.querySelector(".fld-sw").style.background = rgb(lineColor(src, v, i));
   if (slider){ const num = row.querySelector(".wl-num"); if (document.activeElement !== num) num.value = v; }
   else row.querySelector(".wl-slider").value = clamp(v, 380, WLMAX);
   joinEdit(fieldToken);
   commit({ keepProps:true });
 }
-function addWavelength(src){
-  const n = src.lambdas.length;
-  src.lambdas.push(n ? Math.min(WLMAX, src.lambdas[n - 1] + 80) : 800);
+/* A field's divergence or angle box changed: store it, clamped. */
+function setFieldNumber(input){
+  const src = selectedSource(); if (!src) return;
+  const f = src.fields[+input.dataset.fi], k = input.dataset.fk, v = parseFloat(input.value);
+  if (!f || !FIELD_LIMITS[k] || !isFinite(v)) return;
+  f[k] = clamp(v, ...FIELD_LIMITS[k]);
+  joinEdit(fieldToken);
+  commit({ keepProps:true });
+}
+/* A new field: the last one's wavelength and divergence at the next free angle (0, +5, −5, +10…);
+   a palette colour not yet used in this source if any field has one. */
+function addField(src){
+  if (src.fields.length >= MAX_FIELDS) return;
+  const last = src.fields[src.fields.length - 1], steps = [0];
+  for (let a = 5; a <= FIELD_LIMITS.angle[1]; a += 5) steps.push(a, -a);
+  const angle = steps.find(a => !src.fields.some(f => f.nm === last.nm && f.angle === a)) ?? last.angle;
+  const color = !src.fields.some(f => f.color) ? ""
+              : (BEAM_PALETTE.find(([c]) => !src.fields.some(f => f.color === c)) || BEAM_PALETTE[0])[0];
+  src.fields.push({ ...last, angle, color });
+  fieldPalette = null;
   commit();
 }
-function removeWavelength(src, i){
-  if (src.lambdas.length <= 1) return;          // keep at least one line
-  src.lambdas.splice(i, 1);
+function removeField(src, i){
+  if (src.fields.length <= 1 || !src.fields[i]) return;   // keep at least one
+  src.fields.splice(i, 1);
+  fieldPalette = null;
   commit();
+}
+/* Open or close a field's colour choices; the swatch keeps focus. */
+function toggleFieldPalette(src, i){
+  const k = src.id + ":" + i;
+  fieldPalette = fieldPalette === k ? null : k;
+  buildProps();
+  props.querySelector(`[data-fsw="${i}"]`)?.focus();
+}
+function setFieldColor(src, i, c){
+  const f = src.fields[i]; if (!f) return;
+  f.color = BEAM_PALETTE.some(([p]) => p === c) ? c : "";
+  fieldPalette = null;
+  commit();
+  props.querySelector(`[data-fsw="${i}"]`)?.focus();
 }
 
 /* ---------- field edits ----------
@@ -6633,6 +6729,7 @@ props.addEventListener("input", e => {
     return;
   }
   if (t.matches("input.wl-slider, input.wl-num")){ setWavelengthFrom(t); return; }
+  if (t.matches("input[data-fk]")){ setFieldNumber(t); return; }
   if (t.matches("input[data-name]")){             // renaming: the figure and browser follow as it is typed
     const src = selectedSource(), o = src ? null : selectedElement(); if (!src && !o) return;
     setName(src || o.el, t.value); joinEdit(fieldToken); commit({ keepProps:true });
@@ -6655,6 +6752,11 @@ props.addEventListener("change", e => {          // radios, checkboxes and the m
     if (obj && typeof obj[k] === "number" && parseFloat(t.value) !== obj[k]) t.value = obj[k];
     return;
   }
+  if (t.matches("input.wl-num, input[data-fk]")){ // a field's wavelength, divergence or angle: likewise
+    const f = src && src.fields[+t.dataset.fi], k = t.dataset.fk || "nm";
+    if (f && parseFloat(t.value) !== f[k]) t.value = f[k];
+    return;
+  }
   const ann = selectedAnnotation();
   if (ann){
     if (t.matches("input[data-ak]")){ const v = annFieldValue(ann, t.dataset.ak); if (parseFloat(t.value) !== v) t.value = v; }   // show what was kept
@@ -6668,11 +6770,6 @@ props.addEventListener("change", e => {          // radios, checkboxes and the m
     if (t.name === "profile"){ src.profile = t.value; commit(); }
     else if (t.name === "display"){ src.display = t.value; commit({ keepProps:true }); }
     else if (t.name === "pol"){ src.pol = t.checked; commit(); }
-    else if (t.name === "manualColor"){         // on: the first palette colour no other beam has taken
-      const used = new Set(scene.sources.filter(x => x !== src).map(x => x.color));
-      src.color = t.checked ? (BEAM_PALETTE.find(([c]) => !used.has(c)) || BEAM_PALETTE[0])[0] : "";
-      commit();
-    }
     else if (t.name === "polMode"){ src.polMode = t.value; commit(); }
     else if (t.name === "aim"){ setAim(src, t.checked); commit(); }
     return;
@@ -6726,12 +6823,14 @@ props.addEventListener("click", e => {
   if (mb){ if (mb.dataset.multi === "delete") deleteMulti(); else makeCollinear(); return; }
   if (e.target.closest("[data-annact]")){ const a = selectedAnnotation(); if (a){ removeAnnotation(a); commitAnn(); } return; }
   const src = selectedSource();
-  if (e.target.id === "wlAdd" && src){ addWavelength(src); return; }
-  const sw = e.target.closest(".sw[data-color]");
-  if (sw && src){ src.color = sw.dataset.color; commit(); return; }
+  if (e.target.id === "fldAdd" && src){ addField(src); return; }
+  const fsw = e.target.closest("[data-fsw]");
+  if (fsw && src){ toggleFieldPalette(src, +fsw.dataset.fsw); return; }
+  const fc = e.target.closest("[data-fcol]");
+  if (fc && src){ setFieldColor(src, +fc.dataset.fi, fc.dataset.fcol); return; }
   if (e.target.id === "reroll" && src){ src.seed = 1 + Math.floor(Math.random()*2147483646); commit({ keepProps:true }); return; }
   const rm = e.target.closest(".wl-x[data-rm]");
-  if (rm && src){ removeWavelength(src, +rm.dataset.rm); return; }
+  if (rm && src){ removeField(src, +rm.dataset.rm); return; }
   if (e.target.closest("[data-reseed]")){ const o = selectedElement(); if (o && o.el.type === "diffuser"){ o.el.seed = newSeed(); commit({ keepProps:true }); } return; }
   const uj = e.target.closest("[data-unjoin]");
   if (uj){ const r = objects.byId.get(uj.dataset.unjoin);
@@ -7053,15 +7152,20 @@ function cleanElement(raw, ctx, depth){
   if (HARMONIC[el.type]) delete el.axis;          // legacy phase-matching axis (normalizeSource)
   return el;
 }
+/* A field checked: numbers finite and within FIELD_LIMITS (whole nm), a palette colour or "". */
+function cleanField(f){
+  const d = DEFAULT_FIELD(), num = k => clamp(cleanValue(k, f[k], d[k]), ...FIELD_LIMITS[k]);
+  return { nm:Math.round(num("nm")), theta:num("theta"), angle:num("angle"), color:cleanValue("color", f.color, d.color) };
+}
 function cleanSource(s, ctx){
   if (!isObj(s)) refuse("one of its sources isn't an object");
   const defs = DEFAULT_SOURCE(), out = { id:s.id };   // numberSources has made the id "s<n>"
   const name = safeText(s.name ?? "", NAME_MAX); if (name) out.name = name;
   for (const k in defs){
     if (k === "chain") continue;
-    if (k === "lambdas"){
-      const l = Array.isArray(s.lambdas) ? s.lambdas.filter(x => typeof x === "number" && isFinite(x)).slice(0, 32) : [];
-      out.lambdas = l.length ? l.map(x => clamp(Math.round(x), 200, WLMAX)) : defs.lambdas;
+    if (k === "fields"){                         // normalizeSource has made older files' wavelengths fields
+      const l = Array.isArray(s.fields) ? s.fields.filter(isObj).slice(0, MAX_FIELDS) : [];
+      out.fields = l.length ? l.map(cleanField) : defs.fields;
     } else out[k] = cleanValue(k, s[k], defs[k]);
   }
   if (s.aim === false) out.aim = false;          // "Aim at next" off

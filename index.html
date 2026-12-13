@@ -250,6 +250,12 @@ button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .disp{margin:2px 0 4px;max-width:340px}
 .props .field-sel{flex:0 0 128px;margin-right:32px}   /* a menu in a field row, aligned with the number boxes */
 .disp svg{display:block;width:100%;height:auto;touch-action:none;user-select:none;font-family:var(--font)}
+.hist .hb:hover path{filter:brightness(1.18)}   /* the bin under the pointer lifts; its title tells it */
+.hist .hb .xh{opacity:0}                         /* smoothed: a hairline marks the bin instead */
+.hist .hb:hover .xh{opacity:1}
+.hist-key{display:flex;flex-wrap:wrap;gap:2px 11px;margin:4px 0 0;font-size:11.5px;color:var(--ink2)}
+.hist-key i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.hist-note{margin:3px 0 0;font-size:11.5px;line-height:1.45;color:var(--ink2)}
 
 /* ---------- insert menu ---------- */
 #insMenu{position:fixed;z-index:60;min-width:132px;background:var(--panel);
@@ -603,8 +609,11 @@ const ELEMENTS = {
   // to make pm/3. conv: % converted; hpol crossed | parallel; len (mm, drawing only)
   shg:      { name:"SHG crystal", tag:"SHG", defaults:() => ({ pm:1064, conv:50, hpol:"crossed", len:10 }) },
   thg:      { name:"THG crystal", tag:"THG", defaults:() => ({ pm:1064, conv:50, hpol:"crossed", len:10 }) },
-  // Beam ends: detector (ap active area, outR housing half-size) or block. Both absorb all
-  detector: { name:"Detector",   tag:"D",  defaults:() => ({ outR:12.5 }) },
+  // Beam ends: detector (ap active area, outR housing half-size) or block. Both absorb all.
+  // A detector is drawn face "housing" (window in a body) or "dashed" (its active area as a dashed line, no body).
+  // Its ray histogram (§10): bins across the active area; smooth draws curves;
+  // histOn shows it on the table too, at histAt [x, y] mm from the detector (null: behind it)
+  detector: { name:"Detector",   tag:"D",  defaults:() => ({ face:"housing", outR:12.5, bins:24, smooth:false, histOn:false, histAt:null }) },
   block:    { name:"Beam block", tag:"BB", defaults:() => ({}) },
   // plate at normal incidence: t thickness (mm), plus glass fields
   window:   { name:"Window",   tag:"W",  defaults:() => ({ ap:CLEAR_AP, t:6, ...DEFAULT_GLASS() }) },
@@ -1421,11 +1430,15 @@ const modeRadius = (F, nm) => nm*NM/(Math.PI*fiberTan(F));
 /* Short fiber description for its label and the browser. */
 const fiberWords = F => F.kind + (F.kind === "MM" ? ` Ø${fx(F.core)} µm` : "") + `, NA ${F.NA}`;
 
-/* An end's package (mm from the face): collimator barrel f + 5 long, or a tip's ferrule; then an FC nut and boot (radii, lengths). */
+/* An end's package (mm from the face): collimator barrel f + 5 long, or a tip's ferrule; then an FC nut and boot (radii, lengths).
+   Ends and cable are drawn at FIBER_DRAW of these sizes; the cable starts, and a beam meets an end, where it is drawn. */
 const FC = { ferrule:1.25, proud:5, nutR:4.5, nutL:9, bootR0:2.6, bootR1:1.6, bootL:28, jacketR:1.5 };
+const FIBER_DRAW = 0.75;
 const fiberBarrel = f => f + 5;
-const fiberPkgLen = e => (e.end === "collimator" ? fiberBarrel(e.f) : FC.proud) + FC.nutL + FC.bootL;
+const fiberPkgLen = e => FIBER_DRAW*((e.end === "collimator" ? fiberBarrel(e.f) : FC.proud) + FC.nutL + FC.bootL);
 const collimatorR = ap => Math.max(ap + 2.75, 2*ap);   // collimator housing radius: Ø11 mm for Ø5.5 mm clear aperture
+const fiberEndR = (e, ap) => FIBER_DRAW*(e.end === "collimator" ? collimatorR(ap) : FC.nutR);   // an end's drawn half-height, mm
+const CABLE_EASE = 1.6;        // the cable's slopes against a plain spline's: longer bends more gently
 const LENS_DOME = 0.35;        // lens bulge past the barrel (barrel radii, drawing only)
 const hasCollimator = el => el.inEnd === "collimator" || el.outEnd === "collimator";
 
@@ -1488,7 +1501,8 @@ function fiberPolarization(F, J, key){
   return jonesApply({ a:Jk.a, b:Jk.b, re:0, im:0 }, rotatorMatrix(key));
 }
 
-/* The cable as cubic Bézier spans (model mm) between the end packages through via: a clamped, chord-length cubic spline. */
+/* The cable as cubic Bézier spans (model mm) between the end packages through via: a clamped, chord-length cubic spline,
+   its slopes CABLE_EASE times as long so it bends gently. */
 function fiberCable(el, ends){
   const back = (e, sg) => { const L = fiberPkgLen(e); return { x:e.p.x + sg*e.dir.x*L, y:e.p.y + sg*e.dir.y*L }; };
   const K = [back(ends.in, 1), ...(el.via || []).map(([x, y]) => ({ x, y })), back(ends.out, -1)], n = K.length - 1;
@@ -1516,8 +1530,8 @@ function fiberCable(el, ends){
     }
   }
   const spans = [];
-  for (let i = 0; i < n; i++){
-    const P = K[i], Q = K[i + 1], t = h[i]/3;
+  for (let i = 0; i < n; i++){                   // every slope eased: rounder through each via, straighter out of each boot
+    const P = K[i], Q = K[i + 1], t = CABLE_EASE*h[i]/3;
     spans.push([P, { x:P.x + D[i].x*t, y:P.y + D[i].y*t }, { x:Q.x - D[i + 1].x*t, y:Q.y - D[i + 1].y*t }, Q]);
   }
   return { knots:K, spans };
@@ -1868,7 +1882,8 @@ function faceHit(n, P, D){
   const N = el.type === "retro" ? n.retro.U : FOLDS.has(el.type) ? n.N : el.type === "grating" ? n.grating.N : n.dirIn;
   const dn = N ? D.x*N.x + D.y*N.y : 0; if (Math.abs(dn) < 0.02) return null;   // grazing: it can't be met
   const t = ((n.p.x - P.x)*N.x + (n.p.y - P.y)*N.y)/dn, at = { x:P.x + D.x*t, y:P.y + D.y*t };
-  const half = (TERMINAL.has(el.type) || el.type === "aperture" || el.type === "shutter" ? Math.max(el.ap || 0, el.outR || 0) : el.ap || 0) + FACE_SLACK;
+  const bodied = (TERMINAL.has(el.type) || el.type === "aperture" || el.type === "shutter") && el.face !== "dashed";   // a dashed detector is its active area only
+  const half = (bodied ? Math.max(el.ap || 0, el.outR || 0) : el.ap || 0) + FACE_SLACK;
   return { t, at, off:Math.hypot(at.x - n.p.x, at.y - n.p.y), half };
 }
 /* Where line P + tD meets a mirror pair's way in or way out (owner node n), as faceHit does. */
@@ -2217,7 +2232,7 @@ function stepFiberVisit(T, route, beam, link, target){
   if (t < 0.5){ link._miss = "behind"; return; }
   const at = { x:beam.p.x + D.x*t, y:beam.p.y + D.y*t }, side = project(entry.p, beam.p, leftNormal(D));
   let off = project(at, entry.p, leftNormal(N)), tilt = signedAngle(N, D);
-  const half = (entry.end === "collimator" ? collimatorR(ref.ap) : FC.nutR) + FACE_SLACK;
+  const half = fiberEndR(entry, ref.ap) + FACE_SLACK;
   link._miss = Math.abs(off) > half || (!link.loose && !beam.free && Math.abs(side) > 0.1) ? "misses" : "";
   if (!link.loose && !link._miss && (beam.free ? Math.abs(tilt) < 5e-6 && Math.abs(off) < 5e-3 : Math.abs(tilt) < 1e-3)){ off = 0; tilt = 0; }   // aimed: on axis, not rounding
                                                  // error; a free beam only within the rounding of stored angles (1e-4°) and places (1 µm)
@@ -3670,10 +3685,28 @@ function paintFaraday(fig, node){
   fig.label(c, labelNormal(d), H + 12, el._tag, `${Math.round(el.rotation*10)/10}°`, 34);
 }
 
-/* A detector side-on: light window (ap) in a black housing, connector behind. */
+const DETECTOR_FACES = [["housing", "Detector"], ["dashed", "Line"]];
+/* A detector's drawn size at S px/mm: window h and housing H half-heights, body length L, connector cn; back, its far end.
+   Dashed, it has no body: everything is the line. */
+function detectorSize(el, S){
+  const h = Math.max(2.5, el.ap*S);
+  if (el.face === "dashed") return { h, H:h, L:0, cn:0, back:2 };
+  const H = Math.max(h + 3, 7, (el.outR || 0)*S), L = Math.max(16, 1.2*H);
+  return { h, H, L, cn:Math.max(3, .3*H), back:L + .35*H };
+}
+/* A detector side-on: light window (ap) in a black housing, connector behind; or only its active area as a
+   dashed line across the beam. Its histogram beside it if shown (§10). */
 function paintDetector(fig, node){
-  const { P, S, pal } = fig, el = node.el, d = node.dirIn, c = P(node.p), h = Math.max(2.5, el.ap*S);
-  const H = Math.max(h + 3, 7, (el.outR || 0)*S), L = Math.max(16, 1.2*H), cn = Math.max(3, .3*H), up = .9*d.x + .45*d.y >= 0;
+  const { P, S, pal } = fig, el = node.el, d = node.dirIn, c = P(node.p), { h, H, L, cn } = detectorSize(el, S), up = .9*d.x + .45*d.y >= 0;
+  if (el.histOn) paintHistInset(fig, node);
+  if (el.face === "dashed"){                     // dashes sized with the Lines setting, as the stroke is
+    fig.layers.optics.push(`<g id="${el._sid}" transform="translate(${fx(c[0])},${fx(c[1])}) rotate(${fx(screenDeg(d))})">`
+      + `<path d="M0,${fx(-h)}V${fx(h)}" fill="none" stroke="${pal.ink}" stroke-width="1.6" stroke-dasharray="${fx(5*fig.L)} ${fx(3.5*fig.L)}"/></g>`);
+    const at = lensToScreen(c, d);
+    fig.markAll([at(-2, -h), at(2, -h), at(-2, h), at(2, h)]);
+    fig.label(c, labelNormal(d), h + 12, el._tag, `Ø ${fx(el.ap*2)} mm`, 40);
+    return;
+  }
   const edge = (sw = 1.4) => fig.outlines ? ` stroke="${pal.ink}" stroke-width="${sw}" stroke-linejoin="round"` : "";
   fig.layers.optics.push(`<g id="${el._sid}" transform="translate(${fx(c[0])},${fx(c[1])}) rotate(${fx(screenDeg(d))})">`
     + `<rect x="${fx(L - .5)}" y="${fx(-cn)}" width="${fx(.35*H + .5)}" height="${fx(2*cn)}" fill="${fig.cyl("chrome", up, "tube")}"${edge(1.1)}/>`
@@ -3788,21 +3821,21 @@ function paintPair(fig, node){
    collimator barrel with bulging lens, or ferrule; then chrome nut and black boot. Min a few px. */
 const cablePath = (cable, P) => { const pt = q => { const v = P(q); return fx(v[0]) + "," + fx(v[1]); };
   return "M" + pt(cable.spans[0][0]) + cable.spans.map(sp => "C" + pt(sp[1]) + " " + pt(sp[2]) + " " + pt(sp[3])).join(""); };
-const cableWidth = S => Math.max(2.2, 2*FC.jacketR*S);
+const cableWidth = S => FIBER_DRAW*Math.max(2.2, 2*FC.jacketR*S);
 /* A physical stroke width, written as a style so Lines size ignores it (scaleStrokes). */
 const physWidth = w => `style="stroke-width:${fx(w)}px"`;
 /* A package's max half-height (px), for bounds, label and picking. */
 const fiberDome = (e, ap, S) => e.end === "collimator" ? LENS_DOME*fiberEndH(e, ap, S) : 0;   // px the lens stands proud
-const fiberEndH = (e, ap, S) => e.end === "collimator" ? Math.max(collimatorR(ap)*S, 6, Math.max(4, FC.nutR*S) + 1.5) : Math.max(4, FC.nutR*S);
-function fiberEndMarkup(fig, e, ap, up, wJ){       // local frame: x from the face along the fiber, px
-  const { S, pal } = fig, px = (mm, min) => Math.max(min, mm*S);
+const fiberEndH = (e, ap, S) => FIBER_DRAW*(e.end === "collimator" ? Math.max(collimatorR(ap)*S, 6, Math.max(4, FC.nutR*S) + 1.5) : Math.max(4, FC.nutR*S));
+function fiberEndMarkup(fig, e, ap, up, wJ){       // local frame: x from the face along the fiber, px; all at FIBER_DRAW
+  const { pal } = fig, S = FIBER_DRAW*fig.S, px = (mm, min) => Math.max(FIBER_DRAW*min, mm*S);
   const edge = (sw = 1.2) => fig.outlines ? ` stroke="${pal.ink}" stroke-width="${sw}" stroke-linejoin="round"` : "";
   const x0 = (e.end === "collimator" ? fiberBarrel(e.f) : FC.proud)*S, nL = FC.nutL*S, x1 = x0 + nL, bL = FC.bootL*S;
   const nH = px(FC.nutR, 4), b0 = Math.min(nH - .8, px(FC.bootR0, 2.6)), b1 = Math.min(b0, Math.max(wJ/2 + .6, px(FC.bootR1, 1.6)));
   let g = `<path d="M${fx(x1 - .6)},${fx(-b0)}L${fx(x1 + bL)},${fx(-b1)}L${fx(x1 + bL)},${fx(b1)}L${fx(x1 - .6)},${fx(b0)}Z" fill="${fig.cyl("black", up, "tube")}"${edge(1.1)}/>`
         + `<rect x="${fx(x0 - .6)}" y="${fx(-nH)}" width="${fx(nL + .6)}" height="${fx(2*nH)}" rx="1" fill="${fig.cyl("chrome", up, "tube")}"${edge()}/>`;
   if (e.end === "collimator"){                  // barrel, square at the face, rounded behind, then its lens:
-    const H = fiberEndH(e, ap, S), r = Math.min(1.2, x0/2), d = LENS_DOME*H;   // a convex face meeting the barrel's edges
+    const H = fiberEndH(e, ap, fig.S), r = Math.min(1.2, x0/2), d = LENS_DOME*H;   // a convex face meeting the barrel's edges
     g += `<path d="M0,${fx(-H)}H${fx(x0 - r)}Q${fx(x0)},${fx(-H)} ${fx(x0)},${fx(-H + r)}V${fx(H - r)}Q${fx(x0)},${fx(H)} ${fx(x0 - r)},${fx(H)}H0Z"`
        + ` fill="${fig.cyl("black", up, "tube")}"${edge(1.4)}/>`
        + `<path d="M0,${fx(-H)}Q${fx(-2*d)},0 0,${fx(H)}Z" ${body(fig, pal.glass, { k:3, sw:1.4, w:d })}/>`;
@@ -4437,6 +4470,8 @@ function handlesMarkup(pal){
     if (!node.link && node.fiber) out.push(`<path data-cable="${node.el.id}" d="${cablePath(node.fiber.cable, P)}" fill="none" stroke="#000"`
       + ` stroke-opacity="0" stroke-width="${fx(cableWidth(D)*k + 10)}" pointer-events="stroke" style="cursor:copy"/>`);
   for (const a of scene.annotations) out.push(annotationHandles(a, pal, k));   // under optic handles, so optics stay pickable
+  for (const node of tr.nodes)                   // so are detectors' histograms on the table
+    if (!node.link && node.el.type === "detector" && node.el.histOn) out.push(histInsetHandle(node, D, k));
   for (const node of tr.nodes) out.push(elementHandles(node, pal, D, k));
   const ring = (id, ink, op, dash, at) => {      // join cue for a dragged beam end (at: fiber end)
     const n = nodeOf(id); if (!n) return;
@@ -4708,6 +4743,14 @@ svg.addEventListener("pointerdown", e => {
   }
   else if ((t = hit("[data-vert]"))){ const [id, vi] = splitRef(t.dataset.vert); drag = { mode:"vert", id, vi }; }
   else if ((t = hit("[data-via]"))){ const [id, i] = splitRef(t.dataset.via); drag = { mode:"via", id, i }; select(id); }
+  else if ((t = hit("[data-hist]"))){              // a detector's histogram on the table: select the detector, drag the plot
+    const id = t.dataset.hist, node = nodeOf(id), { D, k } = figFrame();
+    if (node){
+      const B = histInsetBox(node.el, node, view.pt, D, scene.text || 1, k), c = view.inv(B.cx, B.cy);
+      drag = { mode:"hist", id, m0:modelAt(e), a0:[c.x - node.p.x, c.y - node.p.y], x:e.clientX, y:e.clientY, moved:false };
+    }
+    select(id);
+  }
   else if ((t = hit("[data-fibout]"))){            // fiber output end: select, drag on the table
     const id = t.dataset.fibout, el = objects.elById.get(id), m = modelAt(e);
     if (el) drag = { mode:"fibout", id, off:{ x:m.x - el.ox, y:m.y - el.oy }, x:e.clientX, y:e.clientY, moved:false };
@@ -4827,6 +4870,15 @@ const DRAG = {
     snapCue = s.at;
     if (s.p.x === old[0] && s.p.y === old[1]) return false;
     a.pts[d.i] = [s.p.x, s.p.y];
+    return true;
+  },
+  hist(d, m, e){                                 // a detector's histogram on the table, kept as its centre's offset
+    const node = nodeOf(d.id); if (!node) return false;
+    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 3) return false;   // a click only selects
+    d.moved = true; inserting = null;
+    const el = node.el, at = [r3(d.a0[0] + m.x - d.m0.x), r3(d.a0[1] + m.y - d.m0.y)];
+    if (el.histAt && at[0] === el.histAt[0] && at[1] === el.histAt[1]) return false;
+    el.histAt = at;
     return true;
   },
   fibout(d, m, e){                              // fiber output end, with everything after it
@@ -5264,7 +5316,7 @@ function fitHarmonicTo(el, s){
   el.pm = Math.round(fund.nm*100)/100;
 }
 /* A new fiber suits its beam: SM/PM collimators for the middle line (bestCollimator, f = W/NA), MM
-   filling ~half its NA; output four holes to the right, cable bending through one midpoint. */
+   filling ~half its NA; output four holes to the right, the cable free of points. */
 function fitFiberTo(el, s, u){
   const lam = mean(sourceLines(s.src)), F = fiberSpec(el), sc = s.chans.length ? s.chans.reduce((a, b) => Math.abs(b.nm - lam) < Math.abs(a.nm - lam) ? b : a) : null;
   if (sc){
@@ -5278,9 +5330,6 @@ function fitFiberTo(el, s, u){
   const L = fiberPkgLen({ end:el.inEnd, f:el.fIn }) + fiberPkgLen({ end:el.outEnd, f:el.fOut }) + 100;
   const B = { x:A.x + s.dir.x*L + right.x*4*GRID, y:A.y + s.dir.y*L + right.y*4*GRID };
   Object.assign(el, ui.snap ? { ox:snapToGrid(B).x, oy:snapToGrid(B).y } : { ox:r3(B.x), oy:r3(B.y) }, { orot:degOf(s.dir), via:[] });
-  const K = fiberCable(el, fiberEnds(el, A, s.dir)).knots, mid = { x:(K[0].x + K[1].x)/2, y:(K[0].y + K[1].y)/2 };
-  const v = ui.snap ? snapToGrid(mid) : { x:r3(mid.x), y:r3(mid.y) };
-  el.via = [[v.x, v.y]];
 }
 
 
@@ -5809,7 +5858,7 @@ function fiberFaceHits(n, P, D){
   return [["in", E.in, E.in.dir], ["out", E.out, { x:-E.out.dir.x, y:-E.out.dir.y }]].map(([face, e, N]) => {
     const dn = D.x*N.x + D.y*N.y; if (dn < 0.02) return null;
     const t = ((e.p.x - P.x)*N.x + (e.p.y - P.y)*N.y)/dn, at = { x:P.x + D.x*t, y:P.y + D.y*t };
-    const half = (e.end === "collimator" ? collimatorR(el.ap) : FC.nutR) + FACE_SLACK;
+    const half = fiberEndR(e, el.ap) + FACE_SLACK;
     return { t, at, p:e.p, face, off:Math.hypot(at.x - e.p.x, at.y - e.p.y), half };
   });
 }
@@ -6158,6 +6207,192 @@ function arrivalHTML(el, title){
   return heading(title) + rows;
 }
 const pct = f => Math.round(f*1000)/10 + "%";
+
+/* ---------- detector histogram ----------
+   Where the rays reaching a detector cross its face, every pass together, binned across the active
+   area. Positions are as drawn (each fan ×exag about its chief ray),
+   as the active area clips them; + is left of the way in. Bars stack the lines in their ray colours,
+   each ray counting by its power (1 as emitted). Smoothed, each line is a curve of its own instead:
+   its rays as Gaussians HIST_SIGMA bins wide, in rays per bin, so it stands about as high as its bars.
+   Shown on the table, the plot is also an upright inset behind the detector, or where it was dragged. */
+const HG = { W:244, H:124, l:30, r:8, t:8, b:20 };   // panel plot: viewBox size and margins
+const HIST_BINS = [2, 200];
+const HIST_SIGMA = 0.6;                          // smoothing kernel σ, in bins
+const HIST_SAMPLES = 161;                        // points along a smoothed curve
+/* Each ray at the face: { u (mm from centre), pow, on (inside the active area), src, nm, ci }. */
+function detectorHits(el){
+  const own = nodeOf(el.id); if (!own) return [];
+  const N = own.dirIn, F = leftNormal(N), C = own.p, K = scene.exag, segs = new Set(passesOf(el).map(n => n.segIn)), out = [];
+  for (const pc of tr.pieces){
+    if (!segs.has(pc.seg) || pc.draw === "fill") continue;   // an axicon's edge ray only shapes the fill
+    const s = tr.segs[pc.seg], n = leftNormal(s.dir), oA = pc.c0 + pc.h0*K, oB = pc.c1 + pc.h1*K;
+    const A = { x:s.p0.x + n.x*oA, y:s.p0.y + n.y*oA }, B = { x:s.p1.x + n.x*oB, y:s.p1.y + n.y*oB };
+    const X = meetPlane(A, B, C, N) || B, u = (X.x - C.x)*F.x + (X.y - C.y)*F.y;   // met on the face: a link may arrive aslant
+    out.push({ u, pow:pc.pow, on:Math.abs(u) <= el.ap + 1e-9, src:s.src, nm:pc.nm, ci:pc.ci });
+  }
+  return out;
+}
+/* A line's name in the key: its wavelength, and its field's angle if any (as the figure legend). */
+function histLabel(h){
+  const f = fieldOf(h.src, h.ci);
+  return fmtNm(h.nm) + " nm" + (f && f.angle ? " · " + fmtFieldAngle(f.angle) : "");
+}
+/* Binned rays, in pal's ray colours: bins of width w from b0, each a Map ink → power; series { ink, nm, labels, hits }
+   shortest first; the plotted span [lo, hi] mm; max, the highest bar or curve. Smoothed, each series has ys at xs. */
+function detectorHistogram(el, pal = screenPalette()){
+  const hits = detectorHits(el), on = hits.filter(h => h.on), bins = clamp(Math.round(el.bins) || 24, ...HIST_BINS);
+  const lo = -el.ap, hi = el.ap, w = (hi - lo)/bins, series = new Map(), counts = Array.from({ length:bins }, () => new Map());
+  for (const h of on){
+    const ink = rayStroke(pal, h.src, h.nm, h.ci);   // the colour its rays are drawn in
+    if (!series.has(ink)) series.set(ink, { ink, nm:h.nm, labels:new Set(), hits:[] });
+    const sr = series.get(ink); sr.nm = Math.min(sr.nm, h.nm); sr.labels.add(histLabel(h)); sr.hits.push(h);
+    const b = counts[clamp(Math.floor((h.u - lo)/w), 0, bins - 1)];
+    b.set(ink, (b.get(ink) || 0) + h.pow);
+  }
+  const H = { lo, hi, b0:lo, w, bins, counts, series:[...series.values()].sort((a, b) => a.nm - b.nm), hits, on, smooth:!!el.smooth };
+  if (H.smooth) smoothHistogram(H);
+  H.max = H.smooth ? Math.max(0, ...H.series.map(s => Math.max(...s.ys)))
+                   : Math.max(0, ...counts.map(b => { let t = 0; for (const v of b.values()) t += v; return t; }));
+  return H;
+}
+/* Each line's curve, sampled across the span. Rays are first gathered finely, so the cost stays bounded
+   however many arrive. */
+function smoothHistogram(H){
+  const sig = HIST_SIGMA*H.w;
+  const n = HIST_SAMPLES, span = H.hi - H.lo, dx = span/(n - 1), F = 4096, fw = span/F;
+  const norm = H.w/(sig*Math.sqrt(2*Math.PI)), reach = Math.ceil(4*sig/dx);
+  H.xs = Array.from({ length:n }, (_, j) => H.lo + dx*j);
+  for (const s of H.series){
+    const fine = new Map();
+    for (const h of s.hits){ const k = clamp(Math.floor((h.u - H.lo)/fw), 0, F - 1); fine.set(k, (fine.get(k) || 0) + h.pow); }
+    const ys = new Float64Array(n);
+    for (const [k, p] of fine){
+      const u = H.lo + (k + 0.5)*fw, j0 = Math.round((u - H.lo)/dx);
+      for (let j = Math.max(0, j0 - reach), j1 = Math.min(n - 1, j0 + reach); j <= j1; j++){ const t = (H.xs[j] - u)/sig; ys[j] += p*Math.exp(-t*t/2); }
+    }
+    s.ys = Array.from(ys, v => v*norm);
+  }
+}
+/* A bin's weight as told: whole counts plainly, else 3 figures. */
+const fmtRays = v => { const r = Math.round(v); return String(Math.abs(v - r) < 1e-6 ? r : v >= 100 ? v.toFixed(0) : +v.toPrecision(3)); };
+const decimals = step => Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+const minus = s => String(s).replace("-", "−");
+/* Axis steps: value step ys up to top (about ny steps); position step xs (about nx) in unit, k per mm. */
+function histAxes(H, nx, ny){
+  const ys = H.max > 0 ? niceStep(H.max/ny) : 1, top = H.max > 0 ? Math.ceil(H.max/ys - 1e-9)*ys : ny;
+  const um = H.hi - H.lo < 0.2, k = um ? 1000 : 1, xs = niceStep((H.hi - H.lo)*k/nx);   // a small span reads in µm
+  return { ys, top, ydec:decimals(ys), k, unit:um ? "µm" : "mm", xs, xdec:decimals(xs) };
+}
+/* A bar segment, x..x+w, y..y+h, its top corners rounded r. */
+const histBar = (x, y, w, h, r, fill) => { r = Math.min(r, w/2, h);
+  return `<path d="M${fx(x)},${fx(y + h)}V${fx(y + r)}Q${fx(x)},${fx(y)} ${fx(x + r)},${fx(y)}H${fx(x + w - r)}Q${fx(x + w)},${fx(y)} ${fx(x + w)},${fx(y + r)}V${fx(y + h)}Z" fill="${fill}"/>`; };
+/* Bin i under scales X, Y: its lines stacked, sgap apart, bars at most gap apart, the top rounded r. */
+function histBin(H, i, X, Y, gap, r, sgap){
+  const parts = H.series.map(s => [s, H.counts[i].get(s.ink) || 0]).filter(([, v]) => v > 0);
+  const x0 = X(H.b0 + i*H.w), x1 = X(H.b0 + (i + 1)*H.w), g = Math.min(gap, (x1 - x0)*0.3);
+  let sum = 0, markup = "";
+  parts.forEach(([s, v], j) => {
+    const yb = Y(sum) - (j ? sgap/2 : 0), yt = Y(sum + v) + (j < parts.length - 1 ? sgap/2 : 0); sum += v;
+    if (yb - yt > 0.05) markup += histBar(x0 + g/2, yt, x1 - x0 - g, yb - yt, j === parts.length - 1 ? r : 0, s.ink);
+  });
+  return { parts, x0, x1, sum, markup };
+}
+/* Each line's smoothed curve under scales X, Y: a faint wash under a line sw wide. */
+const histCurves = (H, X, Y, sw) => H.series.map(s => {
+  const pts = s.ys.map((v, j) => [X(H.xs[j]), Y(v)]), base = Y(0);
+  return `<path d="${pathD([[pts[0][0], base], ...pts, [pts[pts.length - 1][0], base]])}Z" fill="${s.ink}" fill-opacity=".14"/>`
+    + `<path d="${pathD(pts)}" fill="none" stroke="${s.ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"/>`;
+}).join("");
+/* The panel's plot: grid, bars or curves, and per bin a hover target telling its rays. */
+function histMarkup(H){
+  const pw = HG.W - HG.l - HG.r, ph = HG.H - HG.t - HG.b, bot = HG.t + ph, A = histAxes(H, 4, 4);
+  const X = u => HG.l + (u - H.lo)/(H.hi - H.lo)*pw, Y = v => bot - v/A.top*ph;
+  const txt = (x, y, anchor, t) => `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${anchor}" font-size="9.5" fill="var(--ink3)">${t}</text>`;
+  let g = `<rect x="${HG.l}" y="${HG.t}" width="${pw}" height="${ph}" rx="2" fill="var(--field)" stroke="var(--line)"/>`;
+  for (let i = 1; i*A.ys <= A.top + 1e-9; i++){
+    const y = Y(i*A.ys);
+    g += `<path d="M${HG.l},${fx(y)}H${HG.l + pw}" stroke="var(--line)" stroke-width=".6"/>` + txt(HG.l - 4, y + 3.2, "end", (i*A.ys).toFixed(A.ydec));
+  }
+  g += txt(HG.l - 4, bot + 3.2, "end", "0");
+  for (let i = Math.ceil(H.lo*A.k/A.xs - 1e-9); i*A.xs <= H.hi*A.k + 1e-9; i++){
+    const x = X(i*A.xs/A.k);
+    g += `<path d="M${fx(x)},${bot}v3" stroke="var(--ink3)" stroke-width=".6"/>` + txt(x, bot + 12, "middle", minus((i*A.xs).toFixed(A.xdec)));
+  }
+  g += txt(3, bot + 12, "start", A.unit);
+  if (H.lo < 0 && H.hi > 0) g += `<path d="M${fx(X(0))},${HG.t}V${bot}" stroke="var(--ink3)" stroke-width=".6"/>`;   // the detector's centre
+  if (H.smooth) g += histCurves(H, X, Y, 1.6);
+  const fmtU = u => minus(fmtRays(u*A.k));
+  for (let i = 0; i < H.bins; i++){
+    const b = histBin(H, i, X, Y, 1.5, 1.5, 1);
+    if (!b.parts.length) continue;
+    const tip = `${fmtU(H.b0 + i*H.w)} to ${fmtU(H.b0 + (i + 1)*H.w)} ${A.unit}` + (H.series.length > 1
+      ? b.parts.map(([s, v]) => `\n${[...s.labels].join(", ")}: ${fmtRays(v)}`).join("") : `\n${fmtRays(b.sum)} ray${fmtRays(b.sum) === "1" ? "" : "s"}`);
+    g += `<g class="hb">` + (H.smooth ? `<path class="xh" d="M${fx((b.x0 + b.x1)/2)},${HG.t}V${bot}" stroke="var(--ink2)" stroke-width=".6"/>` : b.markup)
+      + `<rect x="${fx(b.x0)}" y="${HG.t}" width="${fx(b.x1 - b.x0)}" height="${ph}" fill="transparent"><title>${esc(tip)}</title></rect></g>`;
+  }
+  if (!H.on.length) g += `<text x="${fx(HG.l + pw/2)}" y="${fx(HG.t + ph/2 + 3.5)}" text-anchor="middle" font-size="10" fill="var(--ink3)">${H.hits.length ? "no light on the active area" : "no light arriving"}</text>`;
+  return g;
+}
+/* Under the plot: a key for two or more lines, then how it was taken, where that isn't plain. */
+function histNote(H){
+  const key = H.series.length > 1 ? `<div class="hist-key">` + H.series.map(s =>
+    `<span><i style="background:${s.ink}"></i>${esc([...s.labels].join(", "))}</span>`).join("") + `</div>` : "";
+  const words = [];
+  if (H.on.some(h => Math.abs(h.pow - 1) > 1e-9)) words.push("Each ray counted by its power");
+  if (H.hits.length && scene.exag !== 1) words.push(`${words.length ? "p" : "P"}ositions as drawn, fan ×${fx(scene.exag)}`);
+  return key + (words.length ? `<div class="hist-note">${words.join(" · ")}</div>` : "");
+}
+/* The plot and its note; syncLiveProps redraws them while typing. */
+function histBody(el){
+  const H = detectorHistogram(el);
+  return `<svg viewBox="0 0 ${HG.W} ${HG.H}" role="img" aria-label="Histogram of where rays cross the detector">` + histMarkup(H) + `</svg>` + histNote(H);
+}
+const histogramHTML = el => numField("Bins", "bins", el.bins, 1, "", ` min="${HIST_BINS[0]}" max="${HIST_BINS[1]}"`)
+  + `<label class="chk"><input type="checkbox" name="smooth" ${el.smooth ? "checked" : ""}> Smooth curve</label>`
+  + `<label class="chk"><input type="checkbox" name="histOn" ${el.histOn ? "checked" : ""}> Show on table</label>`  + `<div class="disp hist" id="histBox">${histBody(el)}</div>`;
+
+/* On the table: the inset, in figure px at text size 1 (box, then the plot's margins in it). */
+const HIST_INSET = { w:132, h:80, l:24, r:8, t:8, b:17 };
+/* The inset's centre and size under P (model → px at S px/mm), for a figure built at D px/mm with text size T,
+   shown ×k. Unmoved it stands behind the detector, clear of its housing; moved, at histAt mm from it. */
+function histInsetBox(el, node, P, D, T, k = 1){
+  const w = HIST_INSET.w*T*k, h = HIST_INSET.h*T*k;
+  if (el.histAt){ const q = P({ x:node.p.x + el.histAt[0], y:node.p.y + el.histAt[1] }); return { cx:q[0], cy:q[1], w, h }; }
+  let lead = detectorSize(el, D).back + 12*T;    // clear of the housing
+  if (el.face === "dashed"){                     // no body: clear of its label, centred on the line (tag and Ø line, as placeLabel sets them)
+    const words = Math.max(String(el._tag || "").length*7.5, `Ø ${fx(el.ap*2)} mm`.length*6.3)*T;
+    lead = Math.max(lead, words/2 + 8*T);
+  }
+  const c = P(node.p), d = node.dirIn, reach = lead*k + (Math.abs(d.x)*w + Math.abs(d.y)*h)/2;
+  return { cx:c[0] + d.x*reach, cy:c[1] - d.y*reach, w, h };
+}
+/* The inset in the figure: a framed plot in the figure's palette, in the annotations layer. */
+function paintHistInset(fig, node){
+  const { P, S, pal, T } = fig, el = node.el, m = HIST_INSET, B = histInsetBox(el, node, P, S, T);
+  const H = detectorHistogram(el, pal), A = histAxes(H, 3, 2);
+  const x0 = B.cx - B.w/2, y0 = B.cy - B.h/2, px = x0 + m.l*T, py = y0 + m.t*T, pw = B.w - (m.l + m.r)*T, ph = B.h - (m.t + m.b)*T, bot = py + ph;
+  const X = u => px + (u - H.lo)/(H.hi - H.lo)*pw, Y = v => bot - v/A.top*ph, fs = 7.5*T;
+  const txt = (x, y, anchor, t) => `<text x="${fx(x)}" y="${fx(y)}" text-anchor="${anchor}" font-family="${pal.font}" font-size="${fx(fs)}" fill="${pal.ink2}">${t}</text>`;
+  const line = (d, w = .7) => `<path d="${d}" fill="none" stroke="${pal.ink3}" stroke-width="${w}"/>`;
+  let g = `<rect x="${fx(x0)}" y="${fx(y0)}" width="${fx(B.w)}" height="${fx(B.h)}" fill="${pal.bg}"/>`;   // no frame: the table's holes kept clear
+  if (H.lo < 0 && H.hi > 0) g += line(`M${fx(X(0))},${fx(py)}V${fx(bot)}`, .5);   // the detector's centre
+  g += H.smooth ? histCurves(H, X, Y, 1.3) : Array.from({ length:H.bins }, (_, i) => histBin(H, i, X, Y, 1.2*T, 1.2*T, .8*T).markup).join("");
+  g += line(`M${fx(px)},${fx(py)}V${fx(bot)}H${fx(px + pw)}`);
+  for (const v of [0, A.top]) g += line(`M${fx(px)},${fx(Y(v))}h${fx(-2.5*T)}`) + txt(px - 4*T, Y(v) + .35*fs, "end", v.toFixed(v ? A.ydec : 0));
+  for (let i = Math.ceil(H.lo*A.k/A.xs - 1e-9); i*A.xs <= H.hi*A.k + 1e-9; i++){
+    const x = X(i*A.xs/A.k);
+    g += line(`M${fx(x)},${fx(bot)}v${fx(2.5*T)}`) + txt(x, bot + 3*T + fs, "middle", minus((i*A.xs).toFixed(A.xdec)));
+  }
+  g += txt(x0 + 3*T, bot + 3*T + fs, "start", A.unit);
+  if (!H.on.length) g += txt(px + pw/2, py + ph/2 + .35*fs, "middle", "no light");
+  fig.layers.ann.push(`<g id="${el._sid}-histogram">${g}</g>`);
+  fig.markAll([[x0, y0], [x0 + B.w, y0 + B.h]]);
+}
+/* Its handle over the table: unseen; drag to move it, click to select its detector. */
+function histInsetHandle(node, D, k){
+  const el = node.el, B = histInsetBox(el, node, view.pt, D, scene.text || 1, k);
+  return `<rect data-hist="${el.id}" x="${fx(B.cx - B.w/2)}" y="${fx(B.cy - B.h/2)}" width="${fx(B.w)}" height="${fx(B.h)}" fill="transparent" pointer-events="all" style="cursor:move"/>`;
+}
 /* A labelled menu in a field row. */
 const choice   = (label, name, options, current) => `<div class="row"><label>${label}</label><select name="${name}" class="wl-select field-sel">`
   + options.map(([v, t]) => `<option value="${v}" ${current === v ? "selected" : ""}>${t}</option>`).join("") + `</select></div>`;
@@ -6207,7 +6442,7 @@ const EDITORS = {
     + numField("Cut wavelength", "cut", el.cut, 10, "nm") + bodyEditor(el),
   pbs: el => numField("Angle", "angle", el.angle, rotField(5), "°", aimAttr(el)) + aimToggle(el) + bodyEditor(el),
   qwp: el => numField("Fast axis", "axis", el.axis, 1, "°", POL_ANGLE),
-  detector: () => "",                            // sizes and readouts follow the aperture
+  detector: el => choice("Display", "face", DETECTOR_FACES, el.face),   // sizes and readouts follow the aperture
   block:    () => "",
   hwp: el => numField("Fast axis", "axis", el.axis, 1, "°", POL_ANGLE),
   faraday: el => numField("Rotation", "rotation", el.rotation, 1, "°", POL_ANGLE)
@@ -6432,11 +6667,12 @@ function buildProps(){
     + numField("Distance", "d", el.d, 5, "mm", el._aimD ? " disabled" : "")
     + EDITORS[el.type](el)
     + (el.type === "aperture" || el.type === "polygon" || el.type === "fiber" ? "" : numField(apertureLabel(el), "apD", fx(el.ap*2), 2, "mm"))
-    + (el.type === "detector" ? numField("Housing Ø", "apOutD", fx(el.outR*2), 2, "mm") : "")
+    + (el.type === "detector" && el.face !== "dashed" ? numField("Housing Ø", "apOutD", fx(el.outR*2), 2, "mm") : "")
     + (el.type === "faraday" ? numField("Magnet Ø", "apOutD", fx(el.outR*2), 2, "mm") : "")
     + (el.type === "shutter" ? numField("Housing Ø", "apOutD", fx(el.outR*2), 2, "mm") : "")
     + (el.type === "eom" ? numField("Housing Ø", "apOutD", fx(el.outR*2), 2, "mm") : "")
     + (TERMINAL.has(el.type) ? arrivalHTML(el, el.type === "detector" ? "Light arriving" : "Light stopped") : "")
+    + (el.type === "detector" ? histogramHTML(el) : "")
     + (turnsState(el) || el.type === "pbs" || HARMONIC[el.type] ? polReadout(el) : "")
     + `<div class="actions">`
     + (CONVERSIONS[el.type] || []).map(t => `<button data-act="${t}">Convert to ${ELEMENTS[t].name.toLowerCase()}</button>`).join("")
@@ -6508,6 +6744,8 @@ function syncLiveProps(){
   const o = selectedElement(), svgD = props.querySelector("#dispSvg");
   if (!o) return;
   for (const r of props.querySelectorAll("[data-ro]")) r.textContent = liveRO(r.dataset.ro, o.el);
+  const hb = props.querySelector("#histBox");
+  if (hb && o.el.type === "detector") hb.innerHTML = histBody(o.el);
   if (!hasGlass(o.el) || !svgD) return;
   svgD.innerHTML = dispGraphMarkup(o.el);
   const sg = props.querySelector('select[name="glass"]');
@@ -6651,6 +6889,7 @@ const FIELD_SETTERS = {
   apOutD:  (el, v) => { el.outR = Math.max(el.ap, v/2); },
   apCentD: (el, v) => { el.centR = clamp(v/2, 0, el.ap); },
   R:       (el, v) => { el.R = clamp(Math.round(v), 1, 100); },
+  bins:    (el, v) => { el.bins = clamp(Math.round(v), ...HIST_BINS); },
   pitch:   (el, v) => { el.pitch = Math.max(0.05, v); },
   cwl:     (el, v) => { el.cwl = clamp(v, 200, WLMAX); },
   bw:      (el, v) => { el.bw = Math.max(0.1, v); },
@@ -6784,10 +7023,13 @@ props.addEventListener("change", e => {          // radios, checkboxes and the m
   else if (t.name === "flip"){ el.flip = t.checked; commit({ keepProps:true }); }
   else if (t.name === "aim"){ setAim(el, t.checked); commit(); }   // fields it locks open or close
   else if (t.name === "shutState"){ el.open = t.value === "open"; commit({ keepProps:true }); }
+  else if (t.name === "smooth"){ el.smooth = t.checked; commit({ keepProps:true }); }
+  else if (t.name === "histOn"){ el.histOn = t.checked; commit({ keepProps:true }); }
   else if (t.name === "effect"){ el.effect = t.value; commit(); }   // the panel shows the other setting's fields
   else if (t.name === "showF"){ el.showF = t.checked; commit({ keepProps:true }); }
   else if (t.name === "shape"){ el.shape = t.value; commit({ keepProps:true }); }
   else if (t.name === "mount"){ el.mount = t.value; commit({ keepProps:true }); }
+  else if (t.name === "face"){ el.face = t.value; commit(); }   // a detector's look: shows or hides Housing Ø
   else if (t.name === "look"){ el.look = t.value; commit(); }   // a gain medium's look: toggles the Brewster flip
   else if (t.name === "hpol"){ el.hpol = t.value; commit({ keepProps:true }); }
   else if (t.name === "geom"){
@@ -7050,7 +7292,7 @@ const CHOICES = {                                // string fields and the values
   geom:["transmissive", "reflective"], along:["", "fwd", "back", "branch", "free"], profile:RAY_PROFILES, polMode:POL_MODES, mode:DRAW_MODES,
   display:SOURCE_DISPLAYS.map(([v]) => v), color:["", ...BEAM_PALETTE.map(([c]) => c)], form:["", ...Object.keys(PRISM_FORMS)],
   kind:Object.keys(FIBER_KINDS), inEnd:["collimator", "tip"], outEnd:["collimator", "tip"], effect:["polarization", "deflection"],
-  look:GAIN_LOOKS.map(([v]) => v), hpol:HPOL.map(([v]) => v) };
+  look:GAIN_LOOKS.map(([v]) => v), hpol:HPOL.map(([v]) => v), face:DETECTOR_FACES.map(([v]) => v) };
 const LIMITS = {                                 // [lo, hi] clamp: panel bounds, else traceable
   d:[GAP, 1e6], tail:[2, 1e6], branchTail:[2, 1e6], x:[-1e6, 1e6], y:[-1e6, 1e6], exag:[0.01, 100],
   ap:[1e-4, 1e5], outR:[1e-4, 1e5], centR:[0, 1e5], w0:[1e-6, 1e4], theta:[-89.9, 89.9], rays:[1, 401], seed:[0, 2**31],
@@ -7060,9 +7302,9 @@ const LIMITS = {                                 // [lo, hi] clamp: panel bounds
   ox:[-1e6, 1e6], oy:[-1e6, 1e6], orot:[-3600, 3600], fIn:[0.5, 1000], fOut:[0.5, 1000], key:[-360, 360], NA:[0.01, 0.95], core:[1, 2000],
   facets:[3, 72], scatter:[0, 60], off:[-1e5, 1e5],
   ret:[-1, 1], dev:[-15, 15], len:[1, 1e4], gap:[0.1, 1e4], wedge:[-60, 60],
-  pm:[100, 1e4], conv:[0, 100],
+  pm:[100, 1e4], conv:[0, 100], bins:HIST_BINS,
   scale:[0.01, 100], text:TEXT_LIMITS, lines:TEXT_LIMITS, textSize:ANN_SIZE };
-const INTS = new Set(["rays", "seed", "R", "facets", "textSize"]);
+const INTS = new Set(["rays", "seed", "R", "facets", "textSize", "bins"]);
 
 class FileError extends Error {}
 const refuse = msg => { throw new FileError(msg); };
@@ -7128,6 +7370,8 @@ function cleanElement(raw, ctx, depth){
       const ok = Array.isArray(v) && v.length <= 64
         && v.every(q => Array.isArray(q) && q.length === 2 && q.every(c => typeof c === "number" && isFinite(c) && Math.abs(c) < 1e6));
       el.via = ok ? v.map(q => [q[0], q[1]]) : [];
+    } else if (k === "histAt"){                  // a detector's moved histogram: an offset on the table, else behind it
+      el.histAt = Array.isArray(v) && v.length === 2 && v.every(c => typeof c === "number" && isFinite(c) && Math.abs(c) < 1e5) ? [v[0], v[1]] : null;
     } else el[k] = cleanValue(k, v, defs[k]);
   }
   if (hasGlass(el) && GLASSES[el.glass]) applyGlass(el, el.glass);   // catalogue glass keeps catalogue n_d and V_d

@@ -388,7 +388,7 @@ main.nopanel #panelTab svg{transform:rotate(180deg)}
       </button>
       <div id="viewMenu" role="group" aria-label="View settings" hidden>
         <button class="vm-tog" id="showKeys" aria-haspopup="dialog">Info<span class="info" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5"/><path d="M12 7.6v.1" stroke-width="2.2"/></svg></span></button>
-        <button class="vm-tog" id="tFill" aria-pressed="false">Fill beam<span class="knob" aria-hidden="true"></span></button>
+        <button class="vm-tog" id="tFill" aria-pressed="true">Fill beam<span class="knob" aria-hidden="true"></span></button>
         <button class="vm-tog" id="tOutlines" aria-pressed="true">Outlines<span class="knob" aria-hidden="true"></span></button>
         <button class="vm-tog" id="tLegend" aria-pressed="false">Legend<span class="knob" aria-hidden="true"></span></button>
         <div class="vm-sec">
@@ -690,7 +690,7 @@ const DEFAULT_SOURCE = () => ({
   x:0, y:0,                          // position (mm)
   fields:[DEFAULT_FIELD()], w0:2.5,  // fields (one or more); radius (mm, shown as Ø), shared by all
   rot:0,                             // direction (°, CCW from +x)
-  rays:18,                           // rays per field
+  rays:24,                           // rays per field
   profile:"even", seed:1,            // ray spacing: even | random | gaussian | lambertian
   pol:false, polMode:"linear",       // polarization: linear (p)
                                      // | unpolarized. Off traces unpolarized, undrawn
@@ -721,7 +721,7 @@ const annText = v => String(v).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u
 /* Figure scale (§8): optics at scale px per mm, labels and lines in figure px. autoScale sets
    scale when a system lacks one; text and lines multiply fonts and line weights. */
 const scene = {
-  exag:1, mode:"rays",               // exag: draw gain; mode: rays | beam (DRAW_MODES)
+  exag:1, mode:"beam",               // exag: draw gain; mode: beam (filled) | rays (DRAW_MODES)
   show:DEFAULT_SHOW(),
   scale:0, text:1, lines:1,          // scale: figure px per mm (0 = unset); text, lines: font and line-weight factors
   sources:[],
@@ -757,7 +757,7 @@ function convertElement(el, type){
 function normalizeScene(sc){
   if (!sc.sources.length) sc.sources.push({});
   if (sc.exag == null) sc.exag = 1;
-  if (!sc.mode) sc.mode = "rays";
+  if (!sc.mode) sc.mode = "beam";
   sc.show = { ...DEFAULT_SHOW(), ...sc.show };
   if (!(sc.scale > 0)) sc.scale = 0;             // set from the layout once it is traced (adopt, §12)
   if (!(sc.text > 0)) sc.text = 1;
@@ -7274,7 +7274,7 @@ document.getElementById("exSvg").addEventListener("click", () => deliver(doc.ste
      { "format":"bench-scene", "version":1,
        "name":"STED microscope",                 optional: the SVG's title
        "description":"…",                        optional: the SVG's description
-       "scene":{ "exag":1, "mode":"rays", "show":{…}, "scale":1.2, "text":1, "lines":1, "sources":[…], "annotations":[…] } }
+       "scene":{ "exag":1, "mode":"beam", "show":{…}, "scale":1.2, "text":1, "lines":1, "sources":[…], "annotations":[…] } }
    scene is §2's model without _fields; scale, text, lines as §8. Missing scale is fitted; files without
    lines (older) fold their size into scale. Unknown annotation kinds are dropped. Missing fields take
    defaults, so hand-written files can be short. Open also reads a bare scene (legacy) and Bench SVGs.
@@ -7465,7 +7465,7 @@ function cleanSystem(obj){
   try { normalizeScene(sc); }
   catch { refuse("its sources and optics aren't laid out as a Bench system"); }
   const ctx = { count:0 };
-  const clean = { exag:cleanValue("exag", sc.exag, 1), mode:cleanValue("mode", sc.mode, "rays"),
+  const clean = { exag:cleanValue("exag", sc.exag, 1), mode:cleanValue("mode", sc.mode, "beam"),
     show:Object.fromEntries(SHOW_KEYS.map(k => [k, typeof sc.show?.[k] === "boolean" ? sc.show[k] : DEFAULT_SHOW()[k]])),
     scale:sc.scale > 0 ? cleanValue("scale", sc.scale, 0) : 0, text:cleanValue("text", sc.text, 1),   // 0: set from the layout (adopt)
     lines:cleanValue("lines", sc.lines, 1),
